@@ -21,6 +21,10 @@ ktor = "3.5.1"
 ksp = "2.3.10"
 jsoup = "1.22.2"
 re2j = "1.8"
+# vlcj — the only maintained Java binding that decodes the DASH/HLS streams the extractors
+# produce without reimplementing a demuxer. 5.0.0 is still a milestone, so 4.12.1 is the
+# stable line. Requires a VLC runtime (bundled for packaging, system VLC for development).
+vlcj = "4.12.1"
 coil = "3.5.0"
 guava = "33.6.0-jre"
 coroutinesGuava = "1.11.0"
@@ -209,6 +213,7 @@ ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negoti
 
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 re2j = { module = "com.google.re2j:re2j", version.ref = "re2j" }
+vlcj = { module = "uk.co.caprica:vlcj", version.ref = "vlcj" }
 
 json = { module = "org.json:json", version.ref = "json" }
 okhttp_dnsoverhttps = { module = "com.squareup.okhttp3:okhttp-dnsoverhttps", version.ref = "okhttp" }
