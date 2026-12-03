@@ -6,12 +6,10 @@
  * Portions © vossgraves — github.com/vossgraves
  */
 
-package moe.rukamori.archivetune.devicesync
+package moe.rukamori.archivetune.devicesync.session
 
 import kotlinx.coroutines.flow.count
 import kotlinx.coroutines.runBlocking
-import moe.rukamori.archivetune.devicesync.session.DeviceState
-import moe.rukamori.archivetune.devicesync.session.QueueSnapshot
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -19,18 +17,18 @@ import org.junit.Test
 /**
  * The mapping from a remote command to a local player action.
  *
- * Deliberately written against [PlayerControl] rather than `PlayerConnection`, because the
+ * Deliberately written against [PlayerControl] rather than a concrete player, because the
  * interesting failures here ("pause resumed instead", "a 3-track transfer became 1 track")
- * are decision bugs, not Media3 bugs.
+ * are decision bugs, not engine bugs.
  *
  * Note on one plan deviation: the original step was named
  * `pause_maps_to_play_when_ready_false`, but `PlayerConnection.playWhenReady` is a read-only
  * mirror of the player, not a setter, so assigning it would compile and do nothing. Pausing
  * therefore calls `player.pause()`, and this test pins that.
  */
-class AndroidPlaybackSinkTest {
+class ControlPlaybackSinkTest {
     private val records = RecordingControl()
-    private val sink = AndroidPlaybackSink(records)
+    private val sink = ControlPlaybackSink(records)
 
     private val queue =
         listOf(
@@ -105,8 +103,8 @@ class AndroidPlaybackSinkTest {
 
     @Test
     fun `state flow carries nothing because the host polls currentState`() {
-        // Guards against wiring a connection-scoped flow here: PlayerConnection's flows stop
-        // emitting when the Activity stops, which is exactly when a transfer arrives.
+        // Guards against wiring a connection-scoped flow here: a player's flows stop emitting
+        // when the owning activity or window stops, which is exactly when a transfer arrives.
         runBlocking {
             assertEquals(0, sink.state().count())
         }

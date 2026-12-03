@@ -34,6 +34,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.devicesync.identity.PairingCode
 import moe.rukamori.archivetune.devicesync.identity.groupTag
 import moe.rukamori.archivetune.devicesync.session.ApprovalRequest
+import moe.rukamori.archivetune.devicesync.session.ControlPlaybackSink
 import moe.rukamori.archivetune.devicesync.session.DeviceSession
 import moe.rukamori.archivetune.devicesync.session.Handshake
 import moe.rukamori.archivetune.devicesync.session.HandshakeResult
@@ -87,7 +88,7 @@ class DeviceSyncManager @Inject constructor(
                 PlayerConnectionHolder.current?.let { seekToSongOnScreen(it, position) }
             },
         )
-    private val sink = AndroidPlaybackSink(control)
+    private val sink = ControlPlaybackSink(control)
 
     private val _peers = MutableStateFlow<List<PeerInfo>>(emptyList())
     val peers: StateFlow<List<PeerInfo>> = _peers.asStateFlow()

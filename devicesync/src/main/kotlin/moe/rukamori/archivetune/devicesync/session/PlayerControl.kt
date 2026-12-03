@@ -6,19 +6,20 @@
  * Portions © vossgraves — github.com/vossgraves
  */
 
-package moe.rukamori.archivetune.devicesync
+package moe.rukamori.archivetune.devicesync.session
 
-import moe.rukamori.archivetune.devicesync.session.DeviceState
-import moe.rukamori.archivetune.devicesync.session.QueueSnapshot
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 
 /**
  * The playback operations a remote peer may perform, expressed without Media3 types.
  *
- * This exists so [AndroidPlaybackSink] — the code that decides *what* a `cmd` means — is
+ * This exists so [ControlPlaybackSink] — the code that decides *what* a `cmd` means — is
  * testable on a plain JVM with a fake, instead of needing a real `ExoPlayer` and an
  * `Instrumentation` runner. The Media3 adapter is the untested-at-unit-level half, which is
  * the cheap half to get wrong and the expensive half to mock.
+ *
+ * Lives in `:devicesync` rather than in either app so the phone and the desktop implement one
+ * contract instead of two that drift: a wrong mapping is then wrong identically on both.
  */
 interface PlayerControl {
     fun pause()

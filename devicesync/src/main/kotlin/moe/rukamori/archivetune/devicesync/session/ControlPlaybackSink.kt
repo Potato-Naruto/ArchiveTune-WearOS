@@ -6,22 +6,23 @@
  * Portions © vossgraves — github.com/vossgraves
  */
 
-package moe.rukamori.archivetune.devicesync
+package moe.rukamori.archivetune.devicesync.session
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import moe.rukamori.archivetune.devicesync.session.DeviceState
-import moe.rukamori.archivetune.devicesync.session.PlaybackSink
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 
 /**
- * [PlaybackSink] for the phone.
+ * [PlaybackSink] over any platform's [PlayerControl].
  *
  * Every method is a straight mapping onto [PlayerControl]. The orderings that matter are
  * enforced one layer up, in `DeviceSession` (ack before the sender pauses, full queue before
  * the ack), so nothing here is allowed to be "clever" about sequencing.
+ *
+ * Shared by the phone and the desktop: both implement [PlayerControl] over their own engine
+ * and get this mapping — and its tests — for free.
  */
-class AndroidPlaybackSink(
+class ControlPlaybackSink(
     private val control: PlayerControl,
 ) : PlaybackSink {
     override suspend fun play(
@@ -54,9 +55,9 @@ class AndroidPlaybackSink(
     }
 
     /**
-     * Unused on Android: the host pushes state from [PlayerControl.currentState] on its own
-     * heartbeat, because `PlayerConnection`'s flows are connection-scoped and would stop
-     * emitting the moment the Activity is stopped.
+     * Unused: the host pushes state from [PlayerControl.currentState] on its own heartbeat,
+     * because a player's own flows are connection-scoped and would stop emitting the moment
+     * the owning activity or window is stopped — which is exactly when a transfer arrives.
      */
     override fun state(): Flow<DeviceState> = emptyFlow()
 }
