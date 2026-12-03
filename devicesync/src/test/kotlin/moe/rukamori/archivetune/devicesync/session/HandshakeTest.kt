@@ -193,6 +193,26 @@ class HandshakeTest {
     }
 
     @Test
+    fun `pinned peer survives an account tag change`() {
+        val storeA = InMemoryPeerStore(listOf(peerB))
+        val storeB = InMemoryPeerStore(listOf(peerA))
+        // The peer's advertised tag changed (a channel-handle rename) but its key did not.
+        val renamed = deviceB.copy(groupTag = groupTag("UChandleWasRenamed"))
+
+        val (initiatorResult, responderResult) =
+            runPair(
+                initiator = handshake(deviceA, identityA, storeA),
+                responder = handshake(renamed, identityB, storeB),
+            )
+
+        assertTrue(
+            "a renamed handle must not lock a paired device out: initiator=$initiatorResult",
+            initiatorResult is HandshakeResult.Authenticated,
+        )
+        assertTrue("responder=$responderResult", responderResult is HandshakeResult.Authenticated)
+    }
+
+    @Test
     fun `different account is rejected at hello`() {
         val otherAccountDevice = deviceB.copy(groupTag = groupTag("UCsomeoneElse"))
         val storeA = InMemoryPeerStore()

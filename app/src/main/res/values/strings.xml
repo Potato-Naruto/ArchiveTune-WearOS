@@ -1839,4 +1839,22 @@
     <string name="user_blocked_by_host">User blocked by host</string>
     <string name="waiting_for_approval">Waiting for approval from host</string>
     <string name="you_label">You</string>
+
+    <!-- Devices sync (Phase 2) -->
+    <string name="play_on">Play on</string>
+    <string name="play_on_this_device">This device</string>
+    <string name="devices_none_found">No other ArchiveTune devices on this network</string>
+    <string name="devices_pairing_title">Allow %1$s to control playback?</string>
+    <string name="devices_pairing_body">Type this code on %1$s.</string>
+    <string name="devices_pairing_code_title">Enter the code shown on %1$s</string>
+    <string name="devices_deny">Deny</string>
+    <string name="devices_forget">Forget device</string>
+    <string name="devices_done">Done</string>
+    <string name="devices_offline">Offline</string>
+    <string name="devices_paired">Paired</string>
+    <string name="devices_not_paired">Not paired yet</string>
+    <string name="devices_playing_here">Playing here</string>
+    <string name="devices_playing_there">Playing there</string>
+    <string name="devices_discovery_error">Device discovery unavailable: %1$s</string>
+    <string name="devices_transfer_failed">Could not switch playback: %1$s</string>
 </resources>

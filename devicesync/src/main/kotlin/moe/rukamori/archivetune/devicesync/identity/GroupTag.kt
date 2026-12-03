@@ -20,15 +20,19 @@ private const val GROUP_TAG_BYTES = 12
  *
  * Two devices signed into one account hold **different** cookies (SAPISID rotates, and
  * dataSyncId/visitorData are minted per device), so the cookie set cannot be a shared secret.
- * The channel id is shared but public. This tag therefore only *identifies* a group: it is
- * unlinkable without already knowing the channel id, and it authenticates nothing. Trust is
- * established by the pairing code in [PairingCode].
+ * The channel id would be shared but is public, and the account menu does not even expose it:
+ * `AccountInfo` carries name, email, handle and photo only. So [accountKey] is the account
+ * handle when present and the email otherwise — any stable, account-scoped string that both
+ * devices derive identically will do.
+ *
+ * The tag only *identifies* a group: it is unlinkable without already knowing [accountKey], and
+ * it authenticates nothing. Trust is established by the pairing code in [PairingCode].
  */
-fun groupTag(channelId: String): String {
-    require(channelId.isNotBlank()) { "channelId must not be blank" }
+fun groupTag(accountKey: String): String {
+    require(accountKey.isNotBlank()) { "accountKey must not be blank" }
     val digest = MessageDigest.getInstance("SHA-256")
     digest.update(GROUP_TAG_DOMAIN.toByteArray(StandardCharsets.UTF_8))
-    digest.update(channelId.toByteArray(StandardCharsets.UTF_8))
+    digest.update(accountKey.toByteArray(StandardCharsets.UTF_8))
     return WireBase64.encode(digest.digest().copyOf(GROUP_TAG_BYTES))
 }
 

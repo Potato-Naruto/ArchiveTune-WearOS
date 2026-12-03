@@ -135,6 +135,9 @@ class DeviceSession(
             when (message) {
                 is Transfer -> receiveTransfer(message)
                 is Cmd -> applyCommand(message)
+                // Heartbeat / status: valid, expected, and carries no action. Treating an
+                // inbound state as "unexpected" would tear down every idle session.
+                is State -> Unit
                 is Bye -> return
                 is ErrorMessage -> return
                 else -> {
@@ -165,6 +168,17 @@ class DeviceSession(
                 queueLength = state.queueLength,
             ),
         )
+    }
+
+    /**
+     * Tells the peer what to do. Used by the device that currently holds the UI but is not the
+     * device making sound — i.e. after a transfer, or when the picker selects a peer.
+     */
+    suspend fun sendCommand(
+        action: String,
+        positionMs: Long? = null,
+    ) {
+        pipe.send(Cmd(action = action, positionMs = positionMs))
     }
 
     suspend fun sayGoodbye(reason: String = "user_quit") {

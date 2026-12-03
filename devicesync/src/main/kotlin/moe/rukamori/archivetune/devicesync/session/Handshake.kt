@@ -88,7 +88,11 @@ class Handshake(
             is Step.Err -> return step.result
         }
         val peer = peerFrom(hello) ?: return reject(pipe, ERROR_PROTOCOL_UNSUPPORTED, "malformed hello")
-        if (!matchesGroupTag(hello.groupTag, localDevice.groupTag)) {
+        // The group tag only *filters* the picker; it authenticates nothing, and it is derived
+        // from a mutable account field. So a peer we have already pinned by key must survive a
+        // tag change (a channel-handle rename would otherwise silently lock the user out of
+        // their own second device). A stranger still cannot get past this: they fail later.
+        if (!matchesGroupTag(hello.groupTag, localDevice.groupTag) && !isKnownKey(peer)) {
             return reject(pipe, ERROR_AUTH_FAILED, "peer is on a different account")
         }
 
@@ -142,7 +146,7 @@ class Handshake(
             is Step.Err -> return step.result
         }
         val peer = peerFrom(hello) ?: return reject(pipe, ERROR_PROTOCOL_UNSUPPORTED, "malformed hello")
-        if (!matchesGroupTag(hello.groupTag, localDevice.groupTag)) {
+        if (!matchesGroupTag(hello.groupTag, localDevice.groupTag) && !isKnownKey(peer)) {
             return reject(pipe, ERROR_AUTH_FAILED, "peer is on a different account")
         }
         pipe.send(helloFor())
@@ -223,6 +227,10 @@ class Handshake(
     private fun newNonce(): ByteArray = ByteArray(NONCE_BYTES).also(random::nextBytes)
 
     private fun decodeOrNull(value: String): ByteArray? = runCatching { WireBase64.decode(value) }.getOrNull()
+
+    /** True when this exact key is already pinned for that device id. */
+    private fun isKnownKey(peer: Peer): Boolean =
+        peerStore.pinned(peer.deviceId)?.publicKey?.contentEquals(peer.publicKey) == true
 
     private fun peerFrom(hello: Hello): Peer? {
         val key = decodeOrNull(hello.pubKey) ?: return null

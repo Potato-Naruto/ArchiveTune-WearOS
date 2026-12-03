@@ -138,6 +138,8 @@ import moe.rukamori.archivetune.utils.parseSpeedDialPins
 import moe.rukamori.archivetune.audiosource.SongSourceOverride
 import moe.rukamori.archivetune.constants.AudioSourceType
 import moe.rukamori.archivetune.constants.SongSourceOverrideKey
+import moe.rukamori.archivetune.ui.devicesync.PlayOnSheetHost
+import moe.rukamori.archivetune.ui.devicesync.rememberDeviceSyncManager
 import moe.rukamori.archivetune.utils.rememberEnumPreference
 import moe.rukamori.archivetune.utils.rememberLowDataModeActive
 import moe.rukamori.archivetune.utils.rememberPreference
@@ -509,6 +511,19 @@ fun PlayerMenu(
     // can pick a duration without leaving the song's overflow menu.
     var showSleepTimerSheet by rememberSaveable { mutableStateOf(false) }
 
+    // Devices sync picker. Its dialogs are rendered at the menu root so an approval prompt
+    // cannot be clipped by the sheet's scroll container.
+    var showPlayOnSheet by rememberSaveable { mutableStateOf(false) }
+    var deviceSyncMessage by remember { mutableStateOf<String?>(null) }
+    val deviceSyncContext = LocalContext.current
+
+    LaunchedEffect(deviceSyncMessage) {
+        deviceSyncMessage?.let { message ->
+            Toast.makeText(deviceSyncContext, message, Toast.LENGTH_SHORT).show()
+            deviceSyncMessage = null
+        }
+    }
+
     var showEqualizerDialog by rememberSaveable {
         mutableStateOf(false)
     }
@@ -650,6 +665,16 @@ fun PlayerMenu(
                 )
             }
         } else {
+            if (showPlayOnSheet) {
+                item {
+                    val devices = rememberDeviceSyncManager()
+                    PlayOnSheetHost(
+                        sync = devices,
+                        onDismiss = { showPlayOnSheet = false },
+                        onMessage = { deviceSyncMessage = it },
+                    )
+                }
+            }
         item {
             MenuSurfaceSection(modifier = Modifier.padding(vertical = 6.dp)) {
                 NewActionGrid(
@@ -1223,6 +1248,27 @@ fun PlayerMenu(
                                 onShowDetailsDialog()
                                 onDismiss()
                             },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 56.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+
+                    ListItem(
+                        headlineContent = { Text(text = stringResource(R.string.play_on)) },
+                        supportingContent = {
+                            val devices = rememberDeviceSyncManager()
+                            Text(text = devices.localDeviceName, maxLines = 1)
+                        },
+                        leadingContent = {
+                            Icon(
+                                painter = painterResource(R.drawable.cast),
+                                contentDescription = null,
+                            )
+                        },
+                        modifier = Modifier.clickable { showPlayOnSheet = true },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
 
