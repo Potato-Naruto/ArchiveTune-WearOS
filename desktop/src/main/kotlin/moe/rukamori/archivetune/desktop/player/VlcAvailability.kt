@@ -26,23 +26,17 @@ sealed interface VlcAvailability {
  * A throwing [discover] is treated as "not found" rather than propagated: native discovery pokes
  * at the filesystem and the registry, and an exception there says nothing a user can act on —
  * its text stays out of [VlcAvailability.Missing.message] deliberately.
+ *
+ * There is deliberately no `VLC_HOME` override here. vlcj resolves its search directories through
+ * pluggable `DiscoveryDirectoryProvider`s, so honouring an env var means registering a provider,
+ * and until that exists a message telling users to set one would be a lie.
  */
-fun checkVlc(
-    discover: () -> Boolean,
-    vlcHome: String?,
-): VlcAvailability {
+fun checkVlc(discover: () -> Boolean): VlcAvailability {
     val found = runCatching { discover() }.getOrDefault(false)
     if (found) return VlcAvailability.Ready
 
-    val message =
-        buildString {
-            append("VLC could not be found, so ArchiveTune cannot play audio on this machine. ")
-            append("Install 64-bit VLC from videolan.org, then restart ArchiveTune.")
-            if (!vlcHome.isNullOrBlank()) {
-                append(" VLC_HOME is set to ")
-                append(vlcHome)
-                append(", which does not point at a usable VLC installation.")
-            }
-        }
-    return VlcAvailability.Missing(message)
+    return VlcAvailability.Missing(
+        "VLC could not be found, so ArchiveTune cannot play audio on this machine. " +
+            "Install 64-bit VLC from videolan.org, then restart ArchiveTune.",
+    )
 }

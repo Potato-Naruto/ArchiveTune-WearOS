@@ -170,7 +170,7 @@ class VlcPlayerControl(
  */
 fun openVlcPlayer(): Result<VlcPlayerControl> =
     runCatching {
-        when (val availability = checkVlc({ NativeDiscovery().discover() }, System.getenv("VLC_HOME"))) {
+        when (val availability = checkVlc { NativeDiscovery().discover() }) {
             VlcAvailability.Ready -> VlcPlayerControl(MediaPlayerFactory())
             is VlcAvailability.Missing -> error(availability.message)
         }

@@ -22,13 +22,13 @@ import org.junit.Test
 class VlcAvailabilityTest {
     @Test
     fun `ready when discovery finds a vlc installation`() {
-        val result = checkVlc(discover = { true }, vlcHome = null)
+        val result = checkVlc(discover = { true })
         assertEquals(VlcAvailability.Ready, result)
     }
 
     @Test
     fun `missing names vlc and the app when discovery fails`() {
-        val result = checkVlc(discover = { false }, vlcHome = null)
+        val result = checkVlc(discover = { false })
         assertTrue(result is VlcAvailability.Missing)
         val message = (result as VlcAvailability.Missing).message
         assertTrue("must name VLC, was: $message", message.contains("VLC"))
@@ -36,20 +36,22 @@ class VlcAvailabilityTest {
     }
 
     @Test
-    fun `missing mentions the override when a vlc home is set but unusable`() {
-        val result = checkVlc(discover = { false }, vlcHome = "C:\\nope")
-        assertTrue((result as VlcAvailability.Missing).message.contains("C:\\nope"))
+    fun `missing says what to do about it`() {
+        val message = (checkVlc(discover = { false }) as VlcAvailability.Missing).message
+        // A message that only says "VLC is missing" leaves the user to guess.
+        assertTrue("must point at where to get VLC, was: $message", message.contains("videolan.org"))
+        assertTrue("must say a restart is needed, was: $message", message.contains("restart"))
     }
 
     @Test
     fun `a throwing discovery is reported, not propagated`() {
-        val result = checkVlc(discover = { throw RuntimeException("boom") }, vlcHome = null)
+        val result = checkVlc(discover = { throw RuntimeException("boom") })
         assertTrue(result is VlcAvailability.Missing)
     }
 
     @Test
     fun `a throwing discovery does not leak its exception text to the user`() {
-        val result = checkVlc(discover = { throw RuntimeException("secret internal path") }, vlcHome = null)
+        val result = checkVlc(discover = { throw RuntimeException("secret internal path") })
         val message = (result as VlcAvailability.Missing).message
         assertTrue(
             "user-facing text must not contain the raw exception, was: $message",
