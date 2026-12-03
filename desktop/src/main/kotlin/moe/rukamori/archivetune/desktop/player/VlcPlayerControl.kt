@@ -123,6 +123,14 @@ class VlcPlayerControl(
     override fun currentQueue(): QueueSnapshot? = null
 
     /**
+     * Length of the loaded media, or 0 when nothing is loaded or the length is not yet known.
+     *
+     * Deliberately not on [PlayerControl]: the wire's `DeviceState` has no duration field, and
+     * adding one would be a protocol change for a value only the local UI needs.
+     */
+    fun durationMs(): Long = player.status().length().coerceAtLeast(0L)
+
+    /**
      * libvlc ignores `setTime` until the media is actually playing, so a transfer that starts
      * mid-track would silently start at 0. Poll briefly rather than trusting one call.
      */

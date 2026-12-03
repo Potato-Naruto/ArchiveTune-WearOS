@@ -127,8 +127,18 @@ class VlcPlayerControlTest {
     }
 
     @Test
-    fun `seeking with nothing loaded does not throw`() {
+    fun `the engine reports the loaded track duration`() {
         val control = newControl()
+        control.playQueue(listOf(track(wavs[0])), index = 0, positionMs = 0L, title = null)
+        assertTrue("never started", waitUntil(10_000) { control.currentState()?.playing == true })
+
+        assertTrue("duration was never reported", waitUntil(5_000) { control.durationMs() > 0L })
+        val duration = control.durationMs()
+        assertTrue("duration looked wrong: $duration", duration in 2_500L..3_500L)
+    }
+
+    @Test
+    fun `seeking with nothing loaded does not throw`() {        val control = newControl()
         control.seekTo(5_000L)
         assertNull(control.currentState())
     }

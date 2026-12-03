@@ -19,6 +19,7 @@ kotlin {
 dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
+    implementation(compose.materialIconsExtended)
     implementation(libs.coroutines.core)
     implementation(project(":devicesync"))
     // vlcj pulls vlcj-natives transitively (4.12.1 -> natives 4.12.0); declaring natives
