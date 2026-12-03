@@ -11,8 +11,9 @@ Entry point: **player → overflow menu → Play on**. The wire contract is in
 | Piece | Where | State |
 |---|---|---|
 | Protocol, identity, handshake, session | `:devicesync` (pure JVM) | Implemented, unit-tested |
-| Android playback sink and picker UI | `app/.../devicesync/`, `app/.../ui/devicesync/` | Implemented, compiles, logic unit-tested |
-| Desktop peer | `:desktop` | **Does not exist yet** — see Limitations |
+| Playback seam and sink | `devicesync/.../session/` | Implemented, unit-tested; shared by phone and desktop |
+| Android adapter and picker UI | `app/.../devicesync/`, `app/.../ui/devicesync/` | Implemented, compiles, logic unit-tested |
+| Desktop peer | `:desktop` | Window and local playback exist; **no sync peer yet** — see [desktop.md](desktop.md) |
 | Cross-device pairing on real hardware | — | **Not verified** — checklist below |
 
 ## How the phone side is put together
@@ -23,9 +24,12 @@ Entry point: **player → overflow menu → Play on**. The wire contract is in
   looking at the app, and a sync service would need its own foreground type and notification. The
   honest consequence is documented under Limitations.
 - **`PlayerControl` / `PlayerConnectionControl`** — Media3-free seam so the command mapping is
-  testable on a plain JVM. The Media3 adapter is the untested-at-unit-level half.
-- **`AndroidPlaybackSink`** — maps `transfer`/`cmd` onto `PlayerControl`. Sequencing lives one layer
-  up in `DeviceSession`, so nothing here is clever about ordering.
+  testable on a plain JVM. The interface lives in `:devicesync` so the desktop implements the same
+  contract rather than a second one that drifts; the Media3 adapter is the untested-at-unit-level
+  half.
+- **`ControlPlaybackSink`** — maps `transfer`/`cmd` onto `PlayerControl`. Sequencing lives one layer
+  up in `DeviceSession`, so nothing here is clever about ordering. It was `AndroidPlaybackSink`
+  before the move into `:devicesync`: nothing about it was ever Android-specific.
 - **`PlayerConnectionHolder`** — the live `PlayerConnection`, published by `MainActivity` when the
   service binds and cleared before it is disposed. `ImmersivePlayerRepository` is
   `@ViewModelScoped`, so a singleton cannot inject it (Dagger rejects the scope edge outright);
@@ -51,8 +55,9 @@ over while this device's picker is closed.
 
 ## Manual verification checklist (needs two real devices)
 
-Nothing below has been run, because it needs a desktop peer that does not exist yet. The Android-only
-half that can be checked on one phone is marked **[one phone]**.
+Nothing below has been run. The desktop peer now launches and plays local files, but it has no sync
+peer yet, so every cross-device step still needs two devices and a build that speaks the protocol on
+both ends. The Android-only half that can be checked on one phone is marked **[one phone]**.
 
 1. **Sign-in and discovery [one phone]** — signed into the app, open Play on: the list shows
    *This device* and the "no other devices" line (or, with a second install on the same account, that
@@ -87,10 +92,11 @@ half that can be checked on one phone is marked **[one phone]**.
 
 - **The phone answers only while its process is alive.** No foreground service means a transfer to a
   killed or force-stopped app cannot arrive. Reopening the app fixes it; there is no wake-up path.
-- **No desktop peer yet.** `:devicesync` is platform-neutral and `PLATFORM_WINDOWS` is already part of
-  the protocol, but the `:desktop` module does not exist, so the other half of every transfer is
-  untested. Compose Multiplatform is also not in this build (Kotlin 2.4.0 with AndroidX Compose
-  only), so the desktop UI needs a toolchain decision before it can be written.
+- **No desktop sync peer yet.** `:devicesync` is platform-neutral and `PLATFORM_WINDOWS` is already part
+  of the protocol, and the `:desktop` module now exists (Compose Multiplatform 1.13.0 alongside
+  Kotlin 2.4.0, see [desktop.md](desktop.md)). What it does not have is a `PlaybackSink` wired to
+  the protocol, so the other half of every transfer is still untested. Desktop playback is local
+  files only until stream resolution lands.
 - **LAN only, no TLS.** Track metadata is visible to anyone sniffing the network, and mDNS advertises
   the service. Devices on another account are filtered out of the UI, not hidden from the network.
 - **One remote at a time.** Starting a second transfer replaces the first session.
@@ -102,9 +108,8 @@ half that can be checked on one phone is marked **[one phone]**.
 - `:devicesync:test` — framing and golden vectors, canonical JSON, unknown type/version rejection,
   Ed25519 identity, group tags, pairing-code MAC/verify, and 9 adversarial handshake cases (wrong
   code, expiry, attempt cap, tampered MAC, wrong account, replay), plus transfer ack ordering and
-  command mapping.
-- `app/src/test/.../devicesync/AndroidPlaybackSinkTest` — pause/resume/skip/seek mapping and
-  whole-queue transfer.
+  command mapping. Also `ControlPlaybackSinkTest` (moved here from `:app`): pause/resume/skip/seek
+  mapping and whole-queue transfer, so both platforms are held to one mapping.
 - `app/src/test/.../ui/devicesync/PlayOnStateTest` — picker ordering, offline entries, code grouping
   and completeness.
 
