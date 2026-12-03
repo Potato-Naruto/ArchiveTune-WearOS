@@ -1,0 +1,139 @@
+/*
+ * ArchiveTune (2026)
+ * © Rukamori — github.com/rukamori
+ * GPL-3.0 License | Contributors: see git history
+ * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
+ * Portions © vossgraves — github.com/vossgraves
+ */
+
+package moe.rukamori.archivetune.devicesync.wire
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * Not `@Serializable`: a sealed-hierarchy discriminator would be emitted before `v`, and the
+ * canonical form requires `v` then `type`. [MessageCodec] dispatches explicitly instead.
+ */
+sealed interface DeviceMessage
+
+@Serializable
+data class Hello(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_HELLO,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String,
+    val groupTag: String,
+    val pubKey: String,
+    val nonce: String,
+) : DeviceMessage
+
+@Serializable
+data class Challenge(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_CHALLENGE,
+    val nonce: String,
+    val approveRequired: Boolean? = null,
+) : DeviceMessage
+
+@Serializable
+data class Auth(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_AUTH,
+    val sig: String,
+) : DeviceMessage
+
+@Serializable
+data class Approve(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_APPROVE,
+    val codeMac: String,
+) : DeviceMessage
+
+@Serializable
+data class State(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_STATE,
+    val track: TrackRef? = null,
+    val index: Int,
+    val positionMs: Long,
+    val playing: Boolean,
+    val queueLength: Int,
+) : DeviceMessage
+
+@Serializable
+data class Cmd(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_CMD,
+    val action: String,
+    val positionMs: Long? = null,
+) : DeviceMessage
+
+@Serializable
+data class Transfer(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_TRANSFER,
+    val queue: List<TrackRef>,
+    val index: Int,
+    val positionMs: Long,
+    val playing: Boolean,
+) : DeviceMessage
+
+@Serializable
+data class Bye(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_BYE,
+    val reason: String,
+) : DeviceMessage
+
+@Serializable
+data class ErrorMessage(
+    val v: Int = PROTOCOL_VERSION,
+    val type: String = TYPE_ERROR,
+    val code: String,
+    val message: String,
+) : DeviceMessage
+
+object MessageCodec {
+    fun encode(message: DeviceMessage): String =
+        when (message) {
+            is Hello -> deviceJson.encodeToString(Hello.serializer(), message)
+            is Challenge -> deviceJson.encodeToString(Challenge.serializer(), message)
+            is Auth -> deviceJson.encodeToString(Auth.serializer(), message)
+            is Approve -> deviceJson.encodeToString(Approve.serializer(), message)
+            is State -> deviceJson.encodeToString(State.serializer(), message)
+            is Cmd -> deviceJson.encodeToString(Cmd.serializer(), message)
+            is Transfer -> deviceJson.encodeToString(Transfer.serializer(), message)
+            is Bye -> deviceJson.encodeToString(Bye.serializer(), message)
+            is ErrorMessage -> deviceJson.encodeToString(ErrorMessage.serializer(), message)
+        }
+
+    /**
+     * Fails closed on an unknown `type`: a silently dropped `transfer` or `cmd` is worse
+     * than a visible protocol error.
+     */
+    fun decode(text: String): DeviceMessage {
+        val obj = deviceJson.parseToJsonElement(text).jsonObject
+        val version = obj["v"]?.let { (it as? JsonPrimitive)?.intOrNull }
+        if (version != PROTOCOL_VERSION) throw UnsupportedProtocolVersionException(version ?: -1)
+
+        val type = obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        return when (type) {
+            TYPE_HELLO -> deviceJson.decodeFromJsonElement(Hello.serializer(), obj)
+            TYPE_CHALLENGE -> deviceJson.decodeFromJsonElement(Challenge.serializer(), obj)
+            TYPE_AUTH -> deviceJson.decodeFromJsonElement(Auth.serializer(), obj)
+            TYPE_APPROVE -> deviceJson.decodeFromJsonElement(Approve.serializer(), obj)
+            TYPE_STATE -> deviceJson.decodeFromJsonElement(State.serializer(), obj)
+            TYPE_CMD -> deviceJson.decodeFromJsonElement(Cmd.serializer(), obj)
+            TYPE_TRANSFER -> deviceJson.decodeFromJsonElement(Transfer.serializer(), obj)
+            TYPE_BYE -> deviceJson.decodeFromJsonElement(Bye.serializer(), obj)
+            TYPE_ERROR -> deviceJson.decodeFromJsonElement(ErrorMessage.serializer(), obj)
+            else -> throw UnknownMessageTypeException(type)
+        }
+    }
+}

@@ -1,0 +1,62 @@
+[
+  {
+    "name": "hello",
+    "type": "hello",
+    "json": "{\"v\":1,\"type\":\"hello\",\"deviceId\":\"dev-desktop\",\"deviceName\":\"DESKTOP-7F2\",\"platform\":\"windows\",\"groupTag\":\"Z3JvdXAtdGFnLTE\",\"pubKey\":\"cHViLWtleS1kZXNrdG9w\",\"nonce\":\"bm9uY2UtZGVza3RvcA\"}"
+  },
+  {
+    "name": "challenge-approval",
+    "type": "challenge",
+    "json": "{\"v\":1,\"type\":\"challenge\",\"nonce\":\"bm9uY2UtYXBwcm92YWw\",\"approveRequired\":true}"
+  },
+  {
+    "name": "challenge-plain",
+    "type": "challenge",
+    "json": "{\"v\":1,\"type\":\"challenge\",\"nonce\":\"bm9uY2UtcGxhaW4\"}"
+  },
+  {
+    "name": "auth",
+    "type": "auth",
+    "json": "{\"v\":1,\"type\":\"auth\",\"sig\":\"c2lnbmF0dXJlLWJ5dGVz\"}"
+  },
+  {
+    "name": "approve",
+    "type": "approve",
+    "json": "{\"v\":1,\"type\":\"approve\",\"codeMac\":\"Y29kZS1tYWM=\"}"
+  },
+  {
+    "name": "state-with-track",
+    "type": "state",
+    "json": "{\"v\":1,\"type\":\"state\",\"track\":{\"id\":\"a1\",\"title\":\"Alpha\",\"artist\":\"A\",\"durationMs\":1000},\"index\":0,\"positionMs\":0,\"playing\":true,\"queueLength\":1}"
+  },
+  {
+    "name": "state-idle",
+    "type": "state",
+    "json": "{\"v\":1,\"type\":\"state\",\"index\":-1,\"positionMs\":0,\"playing\":false,\"queueLength\":0}"
+  },
+  {
+    "name": "cmd-pause",
+    "type": "cmd",
+    "json": "{\"v\":1,\"type\":\"cmd\",\"action\":\"pause\"}"
+  },
+  {
+    "name": "cmd-seek",
+    "type": "cmd",
+    "json": "{\"v\":1,\"type\":\"cmd\",\"action\":\"seek\",\"positionMs\":90000}"
+  },
+  {
+    "name": "transfer-two-tracks",
+    "type": "transfer",
+    "json": "{\"v\":1,\"type\":\"transfer\",\"queue\":[{\"id\":\"a1\",\"title\":\"Alpha\",\"artist\":\"A\",\"durationMs\":1000},{\"id\":\"b2\",\"title\":\"Beta\",\"artist\":\"B\",\"durationMs\":2000,\"thumbnail\":\"https://t/b.jpg\"}],\"index\":1,\"positionMs\":5000,\"playing\":true}"
+  },
+  {
+    "name": "bye",
+    "type": "bye",
+    "json": "{\"v\":1,\"type\":\"bye\",\"reason\":\"user_quit\"}"
+  },
+  {
+    "name": "error",
+    "type": "error",
+    "json": "{\"v\":1,\"type\":\"error\",\"code\":\"auth_failed\",\"message\":\"signature did not verify\"}"
+  }
+]

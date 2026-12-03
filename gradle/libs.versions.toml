@@ -183,6 +183,13 @@ hilt-compiler = { module = "com.google.dagger:hilt-android-compiler", version.re
 kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlinMetadata" }
 
 kotlinx-serialization-protobuf = { module = "org.jetbrains.kotlinx:kotlinx-serialization-protobuf", version.ref = "kotlinxSerialization" }
+# :devicesync wire format. JSON (not protobuf) because both sides store the canonical
+# encoding as golden vectors and diff it in review.
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutinesGuava" }
+# Ed25519 for devices-sync peer authentication. Declared explicitly rather than relying on
+# the transitive bcprov that bcpg-jdk18on drags in — the handshake's identity depends on it.
+bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncyCastle" }
 
 ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
 ktor-client-cio = { module = "io.ktor:ktor-client-cio", version.ref = "ktor" }

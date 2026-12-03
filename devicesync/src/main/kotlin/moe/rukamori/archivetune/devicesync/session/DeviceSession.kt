@@ -1,0 +1,261 @@
+/*
+ * ArchiveTune (2026)
+ * © Rukamori — github.com/rukamori
+ * GPL-3.0 License | Contributors: see git history
+ * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
+ * Portions © vossgraves — github.com/vossgraves
+ */
+
+package moe.rukamori.archivetune.devicesync.session
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+import moe.rukamori.archivetune.devicesync.wire.ACTION_PAUSE
+import moe.rukamori.archivetune.devicesync.wire.ACTION_PLAY
+import moe.rukamori.archivetune.devicesync.wire.ACTION_SEEK
+import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_NEXT
+import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_PREV
+import moe.rukamori.archivetune.devicesync.wire.Bye
+import moe.rukamori.archivetune.devicesync.wire.Cmd
+import moe.rukamori.archivetune.devicesync.wire.DeviceMessage
+import moe.rukamori.archivetune.devicesync.wire.ERROR_PROTOCOL_UNSUPPORTED
+import moe.rukamori.archivetune.devicesync.wire.ERROR_TRANSFER_REJECTED
+import moe.rukamori.archivetune.devicesync.wire.ErrorMessage
+import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_PER_TRANSFER
+import moe.rukamori.archivetune.devicesync.wire.State
+import moe.rukamori.archivetune.devicesync.wire.TrackRef
+import moe.rukamori.archivetune.devicesync.wire.Transfer
+
+sealed interface TransferOutcome {
+    /** The peer acked and is now playing. The local sink has already been paused. */
+    data class Accepted(
+        val state: DeviceState,
+    ) : TransferOutcome
+
+    /** The peer refused, or never acked. Local playback was left untouched. */
+    data class Rejected(
+        val code: String,
+        val message: String,
+    ) : TransferOutcome
+}
+
+/**
+ * One authenticated connection's playback traffic.
+ *
+ * Two responsibilities that must not be merged: [offerTransfer] is the *sending* side (we
+ * hand our queue away and stop), [runRemoteLoop] is the *receiving* side (we accept transfers
+ * and execute commands). A device can be either, depending on who picked "play on".
+ */
+class DeviceSession(
+    private val pipe: DevicePipe,
+    private val sink: PlaybackSink,
+) {
+    /**
+     * Hands [queue] to the peer and, once it acks, stops playing locally.
+     *
+     * The pause is deliberately after the ack: pausing first leaves the user in silence if the
+     * transfer fails, and pausing "eventually" while the peer already started produces the
+     * doubled echo that Review Focus #3 exists to prevent. [sink] is not touched on any
+     * failure path.
+     */
+    suspend fun offerTransfer(
+        queue: List<TrackRef>,
+        index: Int,
+        positionMs: Long,
+        playing: Boolean,
+    ): TransferOutcome {
+        val problem = validateOutbound(queue, index)
+        if (problem != null) return TransferOutcome.Rejected(ERROR_TRANSFER_REJECTED, problem)
+
+        val truncated = queue.take(MAX_TRACKS_PER_TRANSFER).map { it.normalized() }
+        val position = positionMs.coerceAtLeast(0L)
+        val message =
+            Transfer(
+                queue = truncated,
+                index = index,
+                positionMs = position,
+                playing = playing,
+            )
+
+        val ack =
+            try {
+                pipe.send(message)
+                withTimeout(TRANSFER_ACK_TIMEOUT_MS) { pipe.receive() }
+            } catch (timeout: TimeoutCancellationException) {
+                return TransferOutcome.Rejected(ERROR_TRANSFER_REJECTED, "peer did not ack the transfer")
+            }
+
+        return when (ack) {
+            is State -> {
+                // A State that reports no track means the peer did not actually take the
+                // queue (its queue length is empty); treat it as a refusal, not a success.
+                if (ack.track == null || ack.index < 0 || ack.queueLength <= 0) {
+                    TransferOutcome.Rejected(ERROR_TRANSFER_REJECTED, "peer reported no active track")
+                } else {
+                    sink.pause()
+                    TransferOutcome.Accepted(
+                        DeviceState(
+                            track = ack.track,
+                            index = ack.index,
+                            positionMs = ack.positionMs,
+                            playing = ack.playing,
+                            queueLength = ack.queueLength,
+                        ),
+                    )
+                }
+            }
+
+            is ErrorMessage -> TransferOutcome.Rejected(ack.code, ack.message)
+            else ->
+                TransferOutcome.Rejected(
+                    ERROR_PROTOCOL_UNSUPPORTED,
+                    "expected state ack, got ${ack::class.simpleName}",
+                )
+        }
+    }
+
+    /**
+     * Serves the peer until it says goodbye or the socket dies.
+     *
+     * Returns normally on a clean end (bye, EOF, peer error) and rethrows cancellation, so the
+     * caller can distinguish "the peer left" from "we are being torn down".
+     */
+    suspend fun runRemoteLoop() {
+        while (true) {
+            val message =
+                try {
+                    pipe.receive()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    return
+                }
+
+            when (message) {
+                is Transfer -> receiveTransfer(message)
+                is Cmd -> applyCommand(message)
+                is Bye -> return
+                is ErrorMessage -> return
+                else -> {
+                    // Fail closed: silently ignoring an unexpected frame desynchronises the
+                    // conversation, and the next frame would be read as the wrong type.
+                    runCatching {
+                        pipe.send(
+                            ErrorMessage(
+                                code = ERROR_PROTOCOL_UNSUPPORTED,
+                                message = "unexpected ${message::class.simpleName} during playback",
+                            ),
+                        )
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    /** Pushes the local state; also the heartbeat that keeps the session alive. */
+    suspend fun sendState(state: DeviceState) {
+        pipe.send(
+            State(
+                track = state.track,
+                index = state.index,
+                positionMs = state.positionMs,
+                playing = state.playing,
+                queueLength = state.queueLength,
+            ),
+        )
+    }
+
+    suspend fun sayGoodbye(reason: String = "user_quit") {
+        runCatching { pipe.send(Bye(reason = reason)) }
+    }
+
+    private suspend fun receiveTransfer(transfer: Transfer) {
+        val problem = validateInbound(transfer.queue, transfer.index)
+        if (problem != null) {
+            pipe.send(ErrorMessage(code = ERROR_TRANSFER_REJECTED, message = problem))
+            return
+        }
+
+        val queue = transfer.queue.map { it.normalized() }
+        val index = transfer.index
+        val position = transfer.positionMs.coerceAtLeast(0L)
+        val track = queue[index]
+
+        sink.play(track = track, positionMs = position, queue = queue, index = index)
+        if (!transfer.playing) sink.pause()
+
+        // The ack is what releases the sender's pause, so it must be sent only after the
+        // sink has actually taken the queue.
+        pipe.send(
+            State(
+                track = track,
+                index = index,
+                positionMs = position,
+                playing = transfer.playing,
+                queueLength = queue.size,
+            ),
+        )
+    }
+
+    private suspend fun applyCommand(cmd: Cmd) {
+        when (cmd.action) {
+            ACTION_PLAY -> sink.resume()
+            ACTION_PAUSE -> sink.pause()
+            ACTION_SKIP_NEXT -> sink.skipNext()
+            ACTION_SKIP_PREV -> sink.skipPrevious()
+            ACTION_SEEK -> {
+                val position = cmd.positionMs
+                if (position == null) {
+                    pipe.send(
+                        ErrorMessage(
+                            code = ERROR_PROTOCOL_UNSUPPORTED,
+                            message = "seek requires positionMs",
+                        ),
+                    )
+                } else {
+                    sink.seekTo(position.coerceAtLeast(0L))
+                }
+            }
+
+            else ->
+                pipe.send(
+                    ErrorMessage(
+                        code = ERROR_PROTOCOL_UNSUPPORTED,
+                        message = "unknown action: ${cmd.action}",
+                    ),
+                )
+        }
+    }
+
+    private fun validateOutbound(
+        queue: List<TrackRef>,
+        index: Int,
+    ): String? =
+        when {
+            queue.isEmpty() -> "nothing to transfer"
+            index < 0 || index > queue.lastIndex -> "index $index outside a queue of ${queue.size}"
+            index >= MAX_TRACKS_PER_TRANSFER -> "index $index beyond the $MAX_TRACKS_PER_TRANSFER track cap"
+            else -> null
+        }
+
+    private fun validateInbound(
+        queue: List<TrackRef>,
+        index: Int,
+    ): String? =
+        when {
+            queue.isEmpty() -> "transfer carried an empty queue"
+            queue.size > MAX_TRACKS_PER_TRANSFER -> "transfer carried ${queue.size} tracks, cap is $MAX_TRACKS_PER_TRANSFER"
+            index < 0 || index > queue.lastIndex -> "index $index outside a queue of ${queue.size}"
+            else -> null
+        }
+
+    companion object {
+        /** Long enough for a slow device to start mpv, short enough to fail visibly. */
+        const val TRANSFER_ACK_TIMEOUT_MS = 5_000L
+    }
+}
+
+/** Re-exported so callers can talk about a message without importing the wire package. */
+typealias SessionMessage = DeviceMessage
