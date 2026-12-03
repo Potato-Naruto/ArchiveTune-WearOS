@@ -14,61 +14,111 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
+import moe.rukamori.archivetune.desktop.ui.CloseAction
 import moe.rukamori.archivetune.desktop.ui.DesktopApp
 import moe.rukamori.archivetune.desktop.ui.MissingVlc
+import moe.rukamori.archivetune.desktop.ui.TrayIconPainter
 import moe.rukamori.archivetune.desktop.ui.chooseAudioFiles
+import moe.rukamori.archivetune.desktop.ui.closeAction
 import moe.rukamori.archivetune.desktop.ui.filesToTracks
+import moe.rukamori.archivetune.desktop.ui.playPauseLabel
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import java.awt.Dimension
+import java.awt.Frame
+import java.awt.SystemTray
 
 fun main() {
     // Opened before the window exists so a missing VLC becomes a message in the window rather
-    // than a stack trace on the way up. The engine is released when the window's content leaves.
+    // than a stack trace on the way up. The engine is released when the app's composition ends.
     val opened = openVlcPlayer()
 
     application {
+        val control = opened.getOrNull()
+
+        // Playback state is hoisted to application scope rather than living in the window, because
+        // the tray menu reads it too: a tray that says "Play" while music is playing is the exact
+        // bug a second copy of this state would introduce.
+        val state = remember { mutableStateOf<DeviceState?>(null) }
+        val duration = remember { mutableLongStateOf(0L) }
+        val windowRef = remember { mutableStateOf<ComposeWindow?>(null) }
+        val traySupported =
+            remember {
+                // Headless sessions have no tray; isSupported() reports false rather than throwing
+                // there, but the runCatching keeps an exotic AWT failure from killing startup.
+                runCatching { SystemTray.isSupported() }.getOrDefault(false)
+            }
+
+        if (control != null) {
+            LaunchedEffect(control) {
+                while (true) {
+                    state.value = control.currentState()
+                    delay(STATE_POLL_MS)
+                }
+            }
+            LaunchedEffect(control) {
+                while (true) {
+                    duration.longValue = control.durationMs()
+                    delay(DURATION_POLL_MS)
+                }
+            }
+            DisposableEffect(control) {
+                onDispose { control.close() }
+            }
+        }
+
+        val showWindow: () -> Unit = {
+            windowRef.value?.let { window ->
+                // Deiconify before showing: a window that is still ICONIFIED reappears in the
+                // taskbar minimised instead of coming back, which looks like the menu did nothing.
+                window.extendedState = Frame.NORMAL
+                window.isVisible = true
+                window.toFront()
+                window.requestFocus()
+            }
+        }
+
         Window(
-            onCloseRequest = ::exitApplication,
+            onCloseRequest = {
+                when (closeAction(traySupported)) {
+                    CloseAction.HideToTray -> windowRef.value?.isVisible = false
+                    CloseAction.Quit -> exitApplication()
+                }
+            },
             title = "ArchiveTune",
             state = rememberWindowState(size = DpSize(1280.dp, 800.dp)),
         ) {
-            // rememberWindowState sets the initial size only; the floor has to be set on the frame.
-            LaunchedEffect(Unit) { window.minimumSize = Dimension(900, 600) }
+            LaunchedEffect(window, traySupported) {
+                windowRef.value = window
+                window.minimumSize = Dimension(900, 600)
+                if (traySupported) {
+                    // Minimising hides the window instead of sending it to the taskbar, so
+                    // playback continues out of the way. Restoring is the tray menu's job.
+                    window.addWindowStateListener { event ->
+                        if (event.newState and Frame.ICONIFIED != 0) window.isVisible = false
+                    }
+                }
+            }
+
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    val control = opened.getOrNull()
                     if (control != null) {
-                        DisposableEffect(control) {
-                            onDispose { control.close() }
-                        }
-                        // Polling lives here, not in the UI: the composable stays a pure function
-                        // of state, which is what makes it renderable off-screen for testing.
-                        val state by
-                            produceState<DeviceState?>(null, control) {
-                                while (true) {
-                                    value = control.currentState()
-                                    delay(STATE_POLL_MS)
-                                }
-                            }
-                        val duration by
-                            produceState(0L, control) {
-                                while (true) {
-                                    value = control.durationMs()
-                                    delay(DURATION_POLL_MS)
-                                }
-                            }
                         DesktopApp(
-                            state = state,
-                            durationMs = duration,
+                            state = state.value,
+                            durationMs = duration.longValue,
                             onOpenFiles = {
                                 val files = chooseAudioFiles()
                                 if (files.isNotEmpty()) {
@@ -84,7 +134,7 @@ fun main() {
                             onPrevious = control::skipPrevious,
                             onNext = control::skipNext,
                             onPlayPause = {
-                                if (state?.playing == true) control.pause() else control.resume()
+                                if (state.value?.playing == true) control.pause() else control.resume()
                             },
                         )
                     } else {
@@ -92,6 +142,29 @@ fun main() {
                     }
                 }
             }
+        }
+
+        if (control != null && traySupported) {
+            Tray(
+                icon = TrayIconPainter,
+                state = rememberTrayState(),
+                tooltip = "ArchiveTune",
+                onAction = showWindow,
+                menu = {
+                    Item("Show ArchiveTune", onClick = showWindow)
+                    Separator()
+                    Item(
+                        text = playPauseLabel(state.value?.playing == true),
+                        onClick = {
+                            if (state.value?.playing == true) control.pause() else control.resume()
+                        },
+                    )
+                    Item("Next", onClick = control::skipNext)
+                    Item("Previous", onClick = control::skipPrevious)
+                    Separator()
+                    Item("Quit", onClick = { exitApplication() })
+                },
+            )
         }
     }
 }
