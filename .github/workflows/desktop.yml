@@ -1,0 +1,77 @@
+name: Desktop Release
+on:
+  push:
+    branches:
+      - main
+      - release
+  pull_request:
+    branches: [main, release]
+
+permissions: read-all
+
+jobs:
+  build-desktop:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: temurin
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches-*/
+            ~/.gradle/wrapper/
+          key: desktop-${{ hashFiles('desktop/build.gradle.kts') }}-${{ hashFiles('gradle/libs.versions.toml') }}
+
+      - name: Install WiX Toolset 3.14
+        shell: pwsh
+        run: |
+          $installer = "C:\ProgramData\chocolatey\bin\choco.exe"
+          if (Test-Path $installer) {
+            Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix-v3.14.1/wix-v3.14.1.msi" -OutFile "$env:TEMP\wix.msi"
+            Start-Process "C:\ProgramData\chocolatey\bin\choco.exe" wix-v3.14 install --ignore-checksums -Y
+          } else {
+            Write-Host "Chocolatey not available, skipping WiX installation"
+          }
+
+      - name: Build desktop app image
+        run: |
+          .\gradlew.bat :desktop:createDistributable
+        env:
+          VERSION_NAME_OVERRIDE: ${{ github.event.release.tag_name }}
+          VERSION_CODE_OVERRIDE: ${{ github.event.release.tag_name }}
+          archivetune.vlcDir: C:\Program Files\VideoLAN\VLC
+
+      - name: Upload app image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArchiveTune-windows-${{ github.sha }}
+          path: desktop/build/compose/binaries/main/app/ArchiveTune/
+
+  publish-release:
+    needs: build-desktop
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ArchiveTune-windows-${{ github.sha }}
+          path: release-archive
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            release-archive/ArchiveTune.exe
+            release-archive/app/
+            release-archive/runtime/
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
