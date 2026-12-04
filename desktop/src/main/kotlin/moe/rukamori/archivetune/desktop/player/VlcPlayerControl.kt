@@ -15,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import moe.rukamori.archivetune.desktop.stream.LatestRequest
+import moe.rukamori.archivetune.desktop.stream.StreamResolver
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import moe.rukamori.archivetune.devicesync.session.PlayerControl
 import moe.rukamori.archivetune.devicesync.session.QueueSnapshot
@@ -22,6 +24,7 @@ import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import uk.co.caprica.vlcj.player.base.MediaPlayer
+import java.io.File
 
 /**
  * [PlayerControl] over VLCJ.
@@ -30,21 +33,33 @@ import uk.co.caprica.vlcj.player.base.MediaPlayer
  * `index` and `queueLength` in the wire's terms, and `TrackRef` is the only track representation
  * that crosses a device boundary. One `MediaPlayer` playing one MRL at a time is the whole engine.
  *
- * **`TrackRef.id` is used directly as the MRL.** For local files that is the path, which is the
- * only honest option in this milestone: the desktop cannot yet resolve a YouTube id to a stream,
- * so a transferred queue would play nothing. Stream resolution is milestone 2.
+ * **`TrackRef.id` is either a local path/URL or a YouTube video id.** [isDirectMedia] decides
+ * which: a value with a scheme or an absolute path is handed to libvlc as-is, anything else is
+ * resolved through [resolver]. When [resolver] is null (local-file tests, and any build without
+ * network support) every id is played directly, which is the milestone-1 behaviour.
  */
 class VlcPlayerControl(
     private val factory: MediaPlayerFactory,
+    private val resolver: StreamResolver? = null,
 ) : PlayerControl,
     AutoCloseable {
     private val player: MediaPlayer = factory.mediaPlayers().newEmbeddedMediaPlayer()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
+    private val latest = LatestRequest()
 
     private var queue: List<TrackRef> = emptyList()
     private var index: Int = -1
     private var pendingSeek: Job? = null
+
+    /**
+     * The most recent user-facing resolution failure, or null. Cleared on the next success.
+     *
+     * Volatile because the UI thread reads it while a resolution completes on [scope].
+     */
+    @Volatile
+    var lastResolveError: String? = null
+        private set
 
     override fun playQueue(
         tracks: List<TrackRef>,
@@ -60,8 +75,7 @@ class VlcPlayerControl(
         }
         // `title` is ignored: TrackRef.title is already on the wire and the engine needs only the
         // MRL. It stays in the signature because the shared interface carries it.
-        player.media().play(tracks[start].id)
-        applySeekWhenReady(positionMs)
+        startPlayback(tracks[start], positionMs)
     }
 
     override fun pause() {
@@ -81,7 +95,7 @@ class VlcPlayerControl(
                 index += 1
                 queue[index]
             }
-        player.media().play(next.id)
+        startPlayback(next, positionMs = 0L)
     }
 
     override fun skipPrevious() {
@@ -91,7 +105,43 @@ class VlcPlayerControl(
                 index -= 1
                 queue[index]
             }
-        player.media().play(previous.id)
+        startPlayback(previous, positionMs = 0L)
+    }
+
+    /**
+     * Plays [track], resolving it first when it is not a local path or URL.
+     *
+     * The index is already updated by the caller, so [currentState] reports the requested track
+     * immediately even though `playing` stays false until the URL arrives. The [LatestRequest]
+     * token is what stops a slow resolution from starting over a newer one.
+     */
+    private fun startPlayback(
+        track: TrackRef,
+        positionMs: Long,
+    ) {
+        val token = latest.begin()
+        val activeResolver = resolver
+        if (activeResolver == null || isDirectMedia(track.id)) {
+            lastResolveError = null
+            player.media().play(track.id)
+            applySeekWhenReady(positionMs)
+            return
+        }
+
+        scope.launch {
+            try {
+                val resolved = activeResolver.resolve(track.id)
+                if (!latest.isCurrent(token)) return@launch
+                lastResolveError = null
+                player.media().play(resolved.url)
+                applySeekWhenReady(positionMs)
+            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                throw cancellation
+            } catch (failure: Throwable) {
+                if (!latest.isCurrent(token)) return@launch
+                lastResolveError = failure.message ?: "Could not play ${track.title}."
+            }
+        }
     }
 
     override fun seekTo(positionMs: Long) {
@@ -163,15 +213,24 @@ class VlcPlayerControl(
 }
 
 /**
+ * True when [id] is already something libvlc can open: a URL with a scheme, or an absolute path.
+ *
+ * A YouTube video id is neither — it is eleven characters with no separator and no root — so this
+ * is the discriminator between "play it" and "resolve it first". Kept pure and public-in-module so
+ * it is testable without a player.
+ */
+internal fun isDirectMedia(id: String): Boolean = id.contains("://") || File(id).isAbsolute
+
+/**
  * Opens the engine, or explains why it cannot be opened.
  *
  * The availability check runs first because `MediaPlayerFactory` throws when it cannot load
  * `libvlc`, and that throw is not a sentence a user can act on.
  */
-fun openVlcPlayer(): Result<VlcPlayerControl> =
+fun openVlcPlayer(resolver: StreamResolver? = null): Result<VlcPlayerControl> =
     runCatching {
         when (val availability = checkVlc { NativeDiscovery().discover() }) {
-            VlcAvailability.Ready -> VlcPlayerControl(MediaPlayerFactory())
+            VlcAvailability.Ready -> VlcPlayerControl(MediaPlayerFactory(), resolver)
             is VlcAvailability.Missing -> error(availability.message)
         }
     }

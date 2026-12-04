@@ -28,6 +28,7 @@ import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
+import moe.rukamori.archivetune.desktop.stream.InnerTubeStreamResolver
 import moe.rukamori.archivetune.desktop.ui.CloseAction
 import moe.rukamori.archivetune.desktop.ui.DesktopApp
 import moe.rukamori.archivetune.desktop.ui.MissingVlc
@@ -44,7 +45,7 @@ import java.awt.SystemTray
 fun main() {
     // Opened before the window exists so a missing VLC becomes a message in the window rather
     // than a stack trace on the way up. The engine is released when the app's composition ends.
-    val opened = openVlcPlayer()
+    val opened = openVlcPlayer(InnerTubeStreamResolver())
 
     application {
         val control = opened.getOrNull()
@@ -136,6 +137,7 @@ fun main() {
                             onPlayPause = {
                                 if (state.value?.playing == true) control.pause() else control.resume()
                             },
+                            resolveError = control.lastResolveError,
                         )
                     } else {
                         MissingVlc(opened.exceptionOrNull()?.message ?: "VLC could not be started.")
