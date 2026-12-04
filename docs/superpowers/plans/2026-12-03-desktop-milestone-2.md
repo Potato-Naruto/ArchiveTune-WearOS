@@ -6,6 +6,13 @@
 
 **Architecture:** `:desktop` gains a dependency on `:core`, which is already a `kotlin("jvm")` module and therefore physically cannot reference `android.*`. Resolution is composed from two things that already exist there: `YouTube.player(...)` returns a `PlayerResponse`, and `NewPipeUtils.getStreamUrl(...)` applies the n-param throttling transform and appends the GVS PO token. A desktop-local `StreamResolver` interface wraps that composition so `VlcPlayerControl` never learns where a URL comes from and the tiers stay swappable, as the spec requires.
 
+**Measured before writing (2026-12-03, ledger `progress.md`):** anonymous JVM resolution is gated
+until `YouTube.visitorData` is set. Once it is, the **visionOS** and **Android VR 1.65** clients
+return formats with URLs for 6/6 tested videos. `WEB_REMIX`, `WEB`, `MWEB` and `MOBILE` need
+BotGuard PO tokens, which on this fork are generated inside an Android WebView and are **not**
+JVM-portable — they are excluded, not fallbacks. The resolver must therefore set visitor data
+before its first request and must not hardcode `WEB_REMIX`.
+
 **Tech Stack:** Kotlin 2.4.0, JDK 21, `:core` (InnerTube + NewPipeExtractor + ktor), vlcj 4.12.1, JUnit 4.
 
 **Spec:** `docs/superpowers/specs/2026-12-03-desktop-app-design.md`
@@ -60,7 +67,8 @@ This is a **measurement first** task, deliberately: the spec's top open risk is 
 - Consumes:
   - `moe.rukamori.archivetune.innertube.YouTube.player(videoId: String, playlistId: String? = null, client: YouTubeClient, signatureTimestamp: Int? = null, poToken: String? = null, setLogin: Boolean = true, authState: PlaybackAuthState = YouTube.currentPlaybackAuthState()): Result<PlayerResponse>`
   - `moe.rukamori.archivetune.innertube.pages.NewPipeUtils.getStreamUrl(format: PlayerResponse.StreamingData.Format, videoId: String, client: YouTubeClient? = null, authState: PlaybackAuthState = YouTube.currentPlaybackAuthState()): Result<String>`
-  - `moe.rukamori.archivetune.innertube.models.YouTubeClient` — use `WEB_REMIX`
+  - `moe.rukamori.archivetune.innertube.models.YouTubeClient` — use `VISIONOS` (measured working); `ANDROID_VR_1_65_10` is the second choice
+  - `YouTube.visitorData` (setter) and `YouTube.visitorData(): Result<String>` — required before the first player call
   - `PlayerResponse.streamingData?.adaptiveFormats: List<Format>`; `Format.mimeType: String`, `Format.bitrate: Int`, `Format.url: String?`
 - Produces: proof that resolution works on a plain JVM. No production API.
 
@@ -77,40 +85,48 @@ Expected: BUILD SUCCESSFUL. If `:core` fails to resolve on the JVM classpath, st
 
 - [ ] **Step 2: Write the gated live-resolution test**
 
+The test sets visitor data first — that is the measurement. Without it the bot check fires.
+
 ```kotlin
 class LiveResolutionTest {
     @Test
     fun `a real video id resolves to a playable url`() = runBlocking {
         assumeTrue("set ARCHIVETUNE_NETWORK_TESTS=1 to run", networkTestsEnabled())
-        val id = System.getenv("ARCHIVETUNE_TEST_VIDEO_ID") ?: "dQw4w9WgXcQ"
+        val id = System.getenv("ARCHIVETUNE_TEST_VIDEO_ID") ?: "kJQP7kiw5Fk"
 
-        val response = YouTube.player(videoId = id, client = YouTubeClient.WEB_REMIX).getOrThrow()
-        val formats = checkNotNull(response.streamingData?.adaptiveFormats) { "no formats" }
+        // Required before any player call: a bare JVM request carries no visitor data and
+        // YouTube answers "Sign in to confirm you're not a bot" for almost every video.
+        YouTube.visitorData = YouTube.visitorData().getOrThrow()
+
+        val response = YouTube.player(videoId = id, client = YouTubeClient.VISIONOS).getOrThrow()
+        val formats = checkNotNull(response.streamingData?.adaptiveFormats) { "no formats at all" }
         val audioOnly = formats.filter { it.mimeType.startsWith("audio/") }
         println("frame=AUDIO_ONLY_COUNT count=${audioOnly.size}")
-        println("frame=ALL_COUNT count=${formats.size}")
+        println("frame=WITH_URL count=${formats.count { it.url != null }}")
 
         val format = audioOnly.maxByOrNull { it.bitrate } ?: error("no audio-only format")
-        val url = NewPipeUtils.getStreamUrl(format, id, YouTubeClient.WEB_REMIX).getOrThrow()
+        val url = NewPipeUtils.getStreamUrl(format, id, YouTubeClient.VISIONOS).getOrThrow()
         println("frame=RESOLVED itag=${format.itag} mime=${format.mimeType} url=${url.take(120)}")
 
         assertTrue("url must be https", url.startsWith("https://"))
     }
 }
 
-private fun networkTestsEnabled(): Boolean = System.getenv("ARCHIVETUNE_NETWORK_TESTS") == "1"
+private fun networkTestsEnabled(): Boolean =
+    System.getenv("ARCHIVETUNE_NETWORK_TESTS") == "1" ||
+        System.getProperty("ARCHIVETUNE_NETWORK_TESTS") == "1"
 ```
 
 - [ ] **Step 3: Run it with the network enabled**
 
-Run: `$env:ARCHIVETUNE_NETWORK_TESTS = "1"; ./gradlew :desktop:test --tests '*LiveResolutionTest' --info`
+Run: `./gradlew :desktop:test --tests '*LiveResolutionTest' -DARCHIVETUNE_NETWORK_TESTS=1 --info`
 
 Expected: PASS, and the log contains a `frame=RESOLVED` line showing `itag=`, `mime=audio/...`, and a `googlevideo` URL.
 
 - [ ] **Step 4: Record the measurement, and branch on it**
 
 - **If it passes:** continue to Task 2. The architecture is confirmed.
-- **If it fails with a 403 / `LOGIN_REQUIRED` / empty formats:** do **not** proceed. Capture the failure, note which client was tried, and stop to re-plan. The likely next step is trying each `YouTubeClient` value in turn before falling back, which is a different plan from this one. Continuing would produce tasks built on a false premise.
+- **If it fails with a 403 / `LOGIN_REQUIRED` / empty formats:** do **not** proceed. First re-run with `ARCHIVETUNE_TEST_VIDEO_ID` set to a second video, because a single id can be individually refused. If two unrelated ids both fail, capture the failure and stop to re-plan: the likely cause is a PO-token requirement, which needs its own plan (a quickjs-kt-jvm BotGuard port), not extra tiers in this one.
 
 - [ ] **Step 5: Commit**
 
@@ -249,7 +265,25 @@ Expected: FAIL — unresolved references to `isFresh`, `StreamResolveException`,
 
 - [ ] **Step 3: Implement the interface, the exception, `isFresh`, and `InnerTubeStreamResolver`**
 
-`resolve` does: `YouTube.player(videoId, client = YouTubeClient.WEB_REMIX)` → `pickAudioFormat(streamingData.adaptiveFormats)` → `NewPipeUtils.getStreamUrl(format, videoId, YouTubeClient.WEB_REMIX)` → `ResolvedStream`. Every failure path wraps in `StreamResolveException` with a message naming the video id and the likely reasons (private, age-restricted, region-blocked). Never let a `Result` stay unhandled and never interpolate the raw response.
+`resolve` does, in this order:
+
+1. **Ensure visitor data once per process** — if `YouTube.visitorData == null`, call
+   `YouTube.visitorData()` and set it. Without this the bot check fires; it is the difference
+   between the measured 12/12 success and near-total failure. Guard it with a `Mutex` so parallel
+   resolutions do not fetch twice.
+2. For each client in `DESKTOP_CLIENTS = listOf(VISIONOS, ANDROID_VR_1_65_10)`:
+   `YouTube.player(videoId, client = client)` → `pickAudioFormat(streamingData.adaptiveFormats)` →
+   `NewPipeUtils.getStreamUrl(format, videoId, client)`. Return the first `ResolvedStream` obtained.
+3. Only if every client fails, throw `StreamResolveException` naming the video id and the likely
+   reasons (private, age-restricted, region-blocked, or "this video needs a YouTube sign-in").
+
+The per-client loop matters because the two clients expose different format sets (visionOS
+returned 17–20, Android VR 19–24 on the same videos) and one can succeed where the other is
+refused. Do **not** add `WEB_REMIX`, `WEB`, `MWEB` or `MOBILE` to that list: each requires a
+BotGuard PO token that this build cannot mint, so they only add latency before the same failure.
+
+Every failure path wraps in `StreamResolveException` with a message naming the video id. Never let
+a `Result` stay unhandled and never interpolate the raw response.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
