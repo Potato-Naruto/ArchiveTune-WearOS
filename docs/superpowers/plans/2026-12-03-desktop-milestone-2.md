@@ -1,6 +1,6 @@
 # ArchiveTune Desktop — Milestone 2: Stream Resolution Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** A real YouTube track resolves to a playable audio URL on the JVM and plays through VLC, with the URL logged rather than mocked.
 
@@ -72,7 +72,7 @@ This is a **measurement first** task, deliberately: the spec's top open risk is 
   - `PlayerResponse.streamingData?.adaptiveFormats: List<Format>`; `Format.mimeType: String`, `Format.bitrate: Int`, `Format.url: String?`
 - Produces: proof that resolution works on a plain JVM. No production API.
 
-- [ ] **Step 1: Add the dependency**
+- [x] **Step 1: Add the dependency**
 
 In `desktop/build.gradle.kts`, alongside `implementation(project(":devicesync"))`:
 
@@ -83,7 +83,7 @@ implementation(project(":core"))
 Run: `./gradlew :desktop:compileKotlin`
 Expected: BUILD SUCCESSFUL. If `:core` fails to resolve on the JVM classpath, stop — that invalidates the architecture and the spec must be revisited.
 
-- [ ] **Step 2: Write the gated live-resolution test**
+- [x] **Step 2: Write the gated live-resolution test**
 
 The test sets visitor data first — that is the measurement. Without it the bot check fires.
 
@@ -117,18 +117,18 @@ private fun networkTestsEnabled(): Boolean =
         System.getProperty("ARCHIVETUNE_NETWORK_TESTS") == "1"
 ```
 
-- [ ] **Step 3: Run it with the network enabled**
+- [x] **Step 3: Run it with the network enabled**
 
 Run: `./gradlew :desktop:test --tests '*LiveResolutionTest' -DARCHIVETUNE_NETWORK_TESTS=1 --info`
 
 Expected: PASS, and the log contains a `frame=RESOLVED` line showing `itag=`, `mime=audio/...`, and a `googlevideo` URL.
 
-- [ ] **Step 4: Record the measurement, and branch on it**
+- [x] **Step 4: Record the measurement, and branch on it**
 
 - **If it passes:** continue to Task 2. The architecture is confirmed.
 - **If it fails with a 403 / `LOGIN_REQUIRED` / empty formats:** do **not** proceed. First re-run with `ARCHIVETUNE_TEST_VIDEO_ID` set to a second video, because a single id can be individually refused. If two unrelated ids both fail, capture the failure and stop to re-plan: the likely cause is a PO-token requirement, which needs its own plan (a quickjs-kt-jvm BotGuard port), not extra tiers in this one.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add desktop/build.gradle.kts desktop/src/test/kotlin/moe/rukamori/archivetune/desktop/stream/LiveResolutionTest.kt
@@ -166,7 +166,7 @@ with every url null, and choosing one turns "try the next client" into "Could no
 Dubbing matters because a dub is often encoded better than the original, so bitrate alone plays the
 same song in a different language.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 One test per row above, each naming the rule in its name, e.g.:
 
@@ -198,21 +198,21 @@ fun `an empty list yields null`() {
 
 Write a small `format(...)` helper in the test that fills the irrelevant fields with defaults.
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `./gradlew :desktop:test --tests '*AudioFormatPickerTest'`
 Expected: FAIL — `Unresolved reference 'pickAudioFormat'`.
 
-- [ ] **Step 3: Implement `pickAudioFormat`**
+- [x] **Step 3: Implement `pickAudioFormat`**
 
 Rank by: audio-only before muxed; then higher `bitrate`; then higher `itag` for a deterministic tie-break. Treat a format as playable when `url != null || signatureCipher != null || cipher != null`, and as audio-bearing when `mimeType` starts with `audio/` or does not start with `video/`.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `./gradlew :desktop:test --tests '*AudioFormatPickerTest'`
 Expected: PASS, 7 tests (one per rule).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add desktop/src/main/kotlin/moe/rukamori/archivetune/desktop/stream/AudioFormatPicker.kt desktop/src/test/kotlin/moe/rukamori/archivetune/desktop/stream/AudioFormatPickerTest.kt
@@ -238,7 +238,7 @@ git commit -m "feat(desktop): pick the best playable audio format, muxed include
 
 **Note on the cache:** `InnerTubeStreamResolver` caches by video id. `expiresAtMs` is derived from `streamingData.expiresInSeconds`; when that is null (live streams), treat the entry as immediately stale so it is always re-resolved rather than guessed at.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```kotlin
 @Test
@@ -265,12 +265,12 @@ fun `a failing player response is reported in words a user can act on`() = runBl
 }
 ```
 
-- [ ] **Step 2: Run them to verify they fail**
+- [x] **Step 2: Run them to verify they fail**
 
 Run: `./gradlew :desktop:test --tests '*InnerTubeStreamResolverTest'`
 Expected: FAIL — unresolved references to `isFresh`, `StreamResolveException`, `InnerTubeStreamResolver`.
 
-- [ ] **Step 3: Implement the interface, the exception, `isFresh`, and `InnerTubeStreamResolver`**
+- [x] **Step 3: Implement the interface, the exception, `isFresh`, and `InnerTubeStreamResolver`**
 
 `resolve` does, in this order:
 
@@ -292,12 +292,12 @@ BotGuard PO token that this build cannot mint, so they only add latency before t
 Every failure path wraps in `StreamResolveException` with a message naming the video id. Never let
 a `Result` stay unhandled and never interpolate the raw response.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `./gradlew :desktop:test --tests '*InnerTubeStreamResolverTest'`
 Expected: PASS, 3 tests.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add desktop/src/main/kotlin/moe/rukamori/archivetune/desktop/stream/StreamResolver.kt desktop/src/main/kotlin/moe/rukamori/archivetune/desktop/stream/InnerTubeStreamResolver.kt desktop/src/test/kotlin/moe/rukamori/archivetune/desktop/stream/InnerTubeStreamResolverTest.kt
@@ -325,7 +325,7 @@ git commit -m "feat(desktop): resolve video ids to stream urls with an expiry-aw
 
 **Why the guard exists:** `playQueue` and `skipNext` are synchronous but resolution is not. Pressing next while track A is still resolving would otherwise let A's URL arrive late and start playing over B (Review Focus 5).
 
-- [ ] **Step 1: Write the failing guard test**
+- [x] **Step 1: Write the failing guard test**
 
 ```kotlin
 @Test
@@ -338,36 +338,36 @@ fun `a newer request supersedes an older one`() {
 }
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `./gradlew :desktop:test --tests '*LatestRequestTest'`
 Expected: FAIL — `Unresolved reference 'LatestRequest'`.
 
-- [ ] **Step 3: Implement `LatestRequest`**
+- [x] **Step 3: Implement `LatestRequest`**
 
 Two methods over an `Int` counter. Not thread-safe by design if called only from the player's serial coroutine; if you call it from two threads, make it `AtomicInteger`.
 
-- [ ] **Step 4: Run it to verify it passes**
+- [x] **Step 4: Run it to verify it passes**
 
 Run: `./gradlew :desktop:test --tests '*LatestRequestTest'`
 Expected: PASS.
 
-- [ ] **Step 5: Make `VlcPlayerControl` resolve before playing**
+- [x] **Step 5: Make `VlcPlayerControl` resolve before playing**
 
 Change the constructor to take a `StreamResolver`. In `playQueue` and both skip methods, take a token from `LatestRequest`, launch on the existing `scope`, call `resolver.resolve(track.id)`, and only if `isCurrent(token)` then `player.media().play(resolved.url)` and `applySeekWhenReady(positionMs)`. On failure, set `lastResolveError` and leave the queue index untouched so the UI still shows the track. Update the queue/index under the existing lock *before* resolving, so `currentState()` reports the requested track immediately.
 
-- [ ] **Step 6: Show the error in the UI**
+- [x] **Step 6: Show the error in the UI**
 
 Add `resolveError: String?` as a `DesktopApp` parameter and render it under the artist line in `onSurfaceVariant`, when non-null. Pass `control.lastResolveError` from `Main`.
 
-- [ ] **Step 7: Update the existing engine tests and run everything**
+- [x] **Step 7: Update the existing engine tests and run everything**
 
 `VlcPlayerControlTest` constructs `VlcPlayerControl` via `openVlcPlayer()`. Give the test a resolver that returns the file's own path as the URL, so the existing local-file assertions keep their meaning.
 
 Run: `./gradlew :desktop:test`
 Expected: PASS. The 8 existing playback tests still pass; the suite grows by the guard test.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add desktop/src/main desktop/src/test
@@ -385,7 +385,7 @@ git commit -m "feat(desktop): resolve stream urls before playback, newest reques
 - Consumes: `InnerTubeStreamResolver`, `VlcPlayerControl`, `openVlcPlayer`'s availability check
 - Produces: no new API
 
-- [ ] **Step 1: Write the gated end-to-end test**
+- [x] **Step 1: Write the gated end-to-end test**
 
 ```kotlin
 @Test
@@ -408,17 +408,17 @@ fun `a real youtube track resolves and actually plays`() {
 
 Resolution is slower than a local file, so the start timeout is 30 s rather than the 10 s the local-file tests use.
 
-- [ ] **Step 2: Run it with the network enabled**
+- [x] **Step 2: Run it with the network enabled**
 
 Run: `$env:ARCHIVETUNE_NETWORK_TESTS = "1"; ./gradlew :desktop:test --tests '*LivePlaybackTest' --info`
 Expected: PASS. Audio is produced by real VLC from a real `googlevideo` URL.
 
-- [ ] **Step 3: Run the whole suite without the network**
+- [x] **Step 3: Run the whole suite without the network**
 
 Run: `./gradlew :desktop:test`
 Expected: PASS, with the network-gated tests reported as skipped and everything else green. This is the state CI and contributors see.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add desktop/src/test/kotlin/moe/rukamori/archivetune/desktop/stream/LivePlaybackTest.kt
@@ -432,7 +432,7 @@ git commit -m "test(desktop): prove a real youtube track resolves and plays"
 **Files:**
 - Modify: `docs/desktop.md`
 
-- [ ] **Step 1: Update the doc**
+- [x] **Step 1: Update the doc**
 
 - Move "Stream resolution" out of **What does not exist yet** and into **What works today**, naming the composition (`YouTube.player` + `NewPipeUtils.getStreamUrl`) and that `:core` is the shared layer.
 - Add the two gated tests to **Verification status** with the command that runs them.
@@ -440,7 +440,7 @@ git commit -m "test(desktop): prove a real youtube track resolves and plays"
 - Add one line to the constraints list: `:core` is a submodule, consumed but not modified.
 - Note the resolution latency honestly: a track now takes a network round trip before audio starts, so the transport shows the requested track while `playing` is still false.
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add docs/desktop.md

@@ -1,8 +1,8 @@
 # ArchiveTune Desktop (Windows)
 
 A native Windows build of ArchiveTune in `:desktop`, sharing the data layer with the phone rather
-than reimplementing it. This document covers **milestone 1** only: the module, the player, and the
-window/tray lifecycle. Design authority is
+than reimplementing it. This document covers **milestones 1–2**: the module, the player, the
+window/tray lifecycle, and YouTube stream resolution. Design authority is
 [`superpowers/specs/2026-12-03-desktop-app-design.md`](superpowers/specs/2026-12-03-desktop-app-design.md).
 
 ## Run it
@@ -24,21 +24,53 @@ Prerequisites:
 
 - A 1280×800 window (minimum 900×600) that resizes to any aspect ratio.
 - Open local audio files, then play/pause, skip forward/back, and seek with a transport clock.
+- **Play a YouTube video id.** It is resolved to an audio URL through `:core`'s InnerTube client
+  and played by libvlc. A failure is shown under the artist line in the window, in words that name
+  the video, rather than swallowed.
 - Minimising hides the window instead of sending it to the taskbar, so playback continues out of
   the way. The tray menu is the way back and carries Show / Play-Pause / Next / Previous / Quit.
 - Closing hides to the tray **only when a tray exists**; otherwise it quits. Hiding with nowhere to
   hide would leave a process with no window and no icon.
 - A machine without VLC gets a sentence naming VLC and what to install, not a stack trace.
 
+## Stream resolution, and the one thing that makes it work
+
+Resolution is `YouTube.player(...)` → pick a format → `NewPipeUtils.getStreamUrl(...)`, all from
+`:core`, which is a plain `kotlin("jvm")` module and therefore cannot reference `android.*` at all.
+
+**`YouTube.visitorData` must be set before the first player call.** This is not optional plumbing:
+a bare JVM process has no visitor data, and YouTube answers *"Sign in to confirm you're not a bot"*
+for almost every video. Measured: 1 of 6 videos resolved without it, 6 of 6 with it.
+
+The clients are `VISIONOS` then `ANDROID_VR_1_65_10`, in that order, because they expose different
+format sets and one can be refused where the other is not. **`WEB_REMIX`, `WEB`, `MWEB` and
+`MOBILE` are deliberately absent**: they require a BotGuard PO token, which this fork mints inside
+an Android WebView (`app/.../utils/potoken/BotGuardTokenGenerator.kt`) and which has no JVM
+equivalent. They would only add latency before the same failure.
+
+Two consequences worth knowing:
+
+- **A track takes a network round trip before audio starts.** Measured at ~8.5 s on a cold process
+  for the first track, faster afterwards because the visitor data and the URL cache are warm. The
+  transport therefore shows the requested track while `playing` is still false; that is expected,
+  not a stuck player.
+- **Resolved URLs are IP-bound.** The `googlevideo` URL carries the requesting machine's address,
+  so a URL resolved on the desktop cannot be handed to the phone, and vice versa. Cross-device
+  "play on" has to resolve on the device that plays.
+
+Cached URLs are discarded 60 s before they expire, and a stream with no expiry (a live stream) is
+never treated as fresh, so an expired URL is re-resolved rather than handed to VLC to produce
+silence or a 403 mid-track.
+
 ## What does not exist yet
 
 | Missing | Consequence today |
 |---|---|
-| Browsing UI (home, search, library, album, artist, playlist) | The app makes **no network calls at all**. |
-| Stream resolution | Playback is **local files only**. A YouTube id cannot be turned into audio yet. |
+| Browsing UI (home, search, library, album, artist, playlist) | The app can play a video id, but there is no way to find one: no search, no home, no library. |
 | Devices-sync peer | The phone cannot "play on" the desktop. `:devicesync` is linked and the player implements the shared `PlayerControl`, but nothing speaks the protocol over the network. |
 | Packaging | No `jpackage` task, no MSI/EXE. `--type app-image` works on this machine; MSI/EXE needs WiX Toolset 3.14, which is not installed. |
 | Mobile-matching look | Material 3 defaults only. The mirrored UI is milestone 4–5. |
+| YouTube login | Anonymous playback only. Nothing is signed in, so an age-restricted or private video fails with the message the resolver produces. |
 
 ## Verification status
 
@@ -55,6 +87,21 @@ Milestone 1 is not "done" because it compiles. This is what was actually run, an
 | Minimise leaves the taskbar | Win32: `IsWindowVisible` was `True` before `SW_MINIMIZE`, `False` after. A merely-minimised window keeps `WS_VISIBLE`, so this can only pass because the listener hid it |
 | Missing VLC is explained | 5 tests, including that a throwing discovery never leaks its exception text to the user |
 | Tray icon is visible | Rendered and pixel-checked at 32px and 16px (opacity and ≥2 colours, so a flat blob fails) |
+| A real video id resolves to a playable URL | `LiveResolutionTest`, network-gated: real InnerTube call, real `googlevideo` URL |
+| A real video id actually plays | `LivePlaybackTest`, network-gated: real libvlc, position advances, ~8.5 s cold start |
+| A token-gated client cannot poison format choice | `AudioFormatPickerTest`: a list where every url is null yields null, so the resolver tries the next client instead of failing on the first |
+| A slow resolution cannot play over a newer one | `LatestRequestTest` plus the guard in `VlcPlayerControl` |
+
+The network tests are skipped, not failed, without the flag — a missing network is an environment
+fact. To run them:
+
+```bash
+./gradlew :desktop:test -DARCHIVETUNE_NETWORK_TESTS=1
+```
+
+`ARCHIVETUNE_TEST_VIDEO_ID` overrides the default video. `-D` rather than a shell variable on
+purpose: a long-lived Gradle daemon keeps the environment it was started with, so a shell variable
+set afterwards never reaches the test worker. The build forwards the property explicitly.
 
 **Not verified — run these by hand before trusting them**
 
@@ -87,10 +134,30 @@ Milestone 1 is not "done" because it compiles. This is what was actually run, an
 - `DesktopApp` is a pure function of `DeviceState`; `Main` owns the polling. That split is what
   makes the UI renderable off-screen, which is how the layout was checked without a display.
 
-Two constraints worth knowing before editing:
+A few constraints worth knowing before editing:
 
+- **`:core` is a git submodule (vossgraves/core), consumed but not modified.** Everything in it is
+  JVM-usable by construction because it cannot reference `android.*`. Visitor data goes in through
+  its public `YouTube.visitorData` setter, so no submodule change was needed. If one is ever
+  needed, commit and push inside the submodule first, then pin the gitlink.
 - **`ImageBitmap(w, h)` throws outside a running Compose scene** ("No Compose UI graphics
   implementation is registered"). That is why the tray icon is a `DrawScope` extension rather than
   a bitmap — a bitmap icon would have been both untestable and fragile at startup.
 - **`ImageComposeScene` does not implement `AutoCloseable`**, so `use { }` does not apply; close it
   in a `finally`.
+- **Writing `video/*` inside a KDoc closes the comment early.** The `*/` is a terminator wherever it
+  appears; the format picker's comments were reworded after the compiler reported an unclosed
+  comment at end of file.
+
+Stream resolution lives in `desktop/.../stream/`:
+
+| File | Responsibility |
+|---|---|
+| `StreamResolver.kt` | `StreamResolver`, `ResolvedStream`, `StreamResolveException`, `isFresh`, `DESKTOP_CLIENTS` |
+| `InnerTubeStreamResolver.kt` | Visitor data bootstrap, client order, expiry-aware cache |
+| `AudioFormatPicker.kt` | Pure: playable-and-audio, original track, audio-only, bitrate |
+| `LatestRequest.kt` | Pure: newest request wins |
+
+`VlcPlayerControl` takes an optional `StreamResolver`. When it is null every id is played directly,
+which is how the local-file tests keep working unchanged; `isDirectMedia` decides per track whether
+an id is a path/URL or a video id.
