@@ -259,11 +259,31 @@ internal fun isDirectMedia(id: String): Boolean = id.contains("://") || File(id)
  *
  * The availability check runs first because `MediaPlayerFactory` throws when it cannot load
  * `libvlc`, and that throw is not a sentence a user can act on.
+ *
+ * A packaged install carries its own libvlc (see [BundledVlc]); pointing JNA at it has to happen
+ * before anything touches a vlcj class, because JNA reads `jna.library.path` once when it loads.
+ * That is why the property is set here rather than inside [VlcPlayerControl].
  */
 fun openVlcPlayer(resolver: StreamResolver? = null): Result<VlcPlayerControl> =
     runCatching {
-        when (val availability = checkVlc { NativeDiscovery().discover() }) {
-            VlcAvailability.Ready -> VlcPlayerControl(MediaPlayerFactory(), resolver)
+        val bundled = BundledVlc.locate()
+        if (bundled != null) {
+            System.setProperty("jna.library.path", bundled.toString())
+        }
+        val factoryArgs =
+            if (bundled != null) {
+                // libvlc resolves its demuxers and decoders relative to the plugin directory.
+                // Without this it finds the DLL, starts, and then plays nothing.
+                arrayOf("--plugin-path=${bundled.resolve("plugins")}")
+            } else {
+                emptyArray()
+            }
+
+        // Discovery is skipped when the runtime travelled with the app: there is nothing to
+        // discover, and NativeDiscovery would answer "not found" because it looks at the
+        // machine's installs rather than at jna.library.path.
+        when (val availability = checkVlc { bundled != null || NativeDiscovery().discover() }) {
+            VlcAvailability.Ready -> VlcPlayerControl(MediaPlayerFactory(*factoryArgs), resolver)
             is VlcAvailability.Missing -> error(availability.message)
         }
     }

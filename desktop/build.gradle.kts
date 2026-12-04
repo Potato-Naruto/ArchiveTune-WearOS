@@ -12,6 +12,35 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+/**
+ * The desktop release version, taken from the phone build rather than duplicated here.
+ *
+ * `release.yml` already derives the Android version from `baseVersionName` and injects it as
+ * `VERSION_NAME_OVERRIDE`, so reading the same field keeps one number for both products. The
+ * override is honoured for the same reason: a CI build must be able to stamp a version without
+ * editing this file.
+ */
+val desktopDisplayVersion: String =
+    run {
+        val override = System.getenv("VERSION_NAME_OVERRIDE")?.trim()
+        if (!override.isNullOrEmpty()) {
+            override
+        } else {
+            val appBuildScript = rootProject.file("app/build.gradle.kts")
+            Regex("""baseVersionName\s*=\s*"([^"]+)"""")
+                .find(appBuildScript.readText())
+                ?.groupValues
+                ?.get(1)
+                ?: "0.0.0"
+        }
+    }
+
+/**
+ * jpackage accepts at most three numeric components with no suffix, so `15.0.0-canary.12` becomes
+ * `15.0.0` and a nightly stamp of `N20260211` becomes `20260211` (one component, still monotonic).
+ */
+val desktopPackageVersion: String = Regex("""\d+(\.\d+){0,2}""").find(desktopDisplayVersion)?.value ?: "0.0.0"
+
 kotlin {
     jvmToolchain(21)
 }
@@ -41,9 +70,108 @@ dependencies {
     testImplementation(libs.coroutines.test)
 }
 
+/**
+ * Where the bundled libvlc comes from.
+ *
+ * A portable VLC or a normal install both work: only `libvlc.dll`, `libvlccore.dll` and `plugins/`
+ * are copied. CI points this at an extracted portable zip, which is a version the workflow pins
+ * rather than whatever the runner happens to have.
+ */
+val vlcRuntimeDir: String =
+    providers.gradleProperty("archivetune.vlcDir")
+        .orElse(providers.environmentVariable("VLC_DIR"))
+        .orElse("C:\\Program Files\\VideoLAN\\VLC")
+        .get()
+
+val requireBundledVlc: Boolean =
+    providers.gradleProperty("archivetune.requireVlc").map { it.toBoolean() }.getOrElse(false)
+
+val appResourcesRoot = layout.buildDirectory.dir("app-resources")
+
+/**
+ * Stages the libvlc runtime into app resources, which jpackage places at
+ * `<image>/app/resources` — the location `BundledVlc` looks in.
+ *
+ * libvlc is LGPL-2.1, so the licence files travel with the binaries; the plugin directory is
+ * included in full because guessing which demuxers a music app needs produced silent playback
+ * in practice, and 120 MB of plugins is cheaper than a bug that looks like a broken stream.
+ */
+val stageVlcRuntime by
+    tasks.registering(Sync::class) {
+        group = "distribution"
+        description = "Copies the VLC runtime (libvlc + plugins) into the packaged app resources."
+
+        onlyIf {
+            val present = file(vlcRuntimeDir).isDirectory
+            if (!present && !requireBundledVlc) {
+                logger.warn(
+                    "[desktop] No VLC at $vlcRuntimeDir: packaging without it, and the app will " +
+                        "ask the user to install VLC. Set -Parchivetune.vlcDir=<path> to bundle it.",
+                )
+            }
+            present || requireBundledVlc
+        }
+
+        // Declared inside the action so a missing directory is a clear build error on a release
+        // build instead of a silently smaller installer.
+        doFirst {
+            if (!file(vlcRuntimeDir).isDirectory) {
+                throw GradleException(
+                    "archivetune.requireVlc=true but no VLC runtime was found at $vlcRuntimeDir. " +
+                        "Pass -Parchivetune.vlcDir=<path to an extracted VLC>.",
+                )
+            }
+        }
+
+        from(vlcRuntimeDir) {
+            include("libvlc.dll")
+            include("libvlccore.dll")
+            include("plugins/**")
+            include("lua/**")
+            include("COPYING")
+            include("COPYING.LIB")
+            include("AUTHORS")
+        }
+        into(appResourcesRoot.map { it.dir("vlc") })
+    }
+
+// Ordered before the resources are assembled for the image, not merely before packaging starts:
+// both are dependencies of `createDistributable`, and Gradle does not order sibling dependencies.
+tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(stageVlcRuntime) }
+
 compose.desktop {
     application {
         mainClass = "moe.rukamori.archivetune.desktop.MainKt"
+        
+
+        nativeDistributions {
+            targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
+            // jlink trims the runtime to the JDK modules named here plus what the plugin detects.
+            // `jdk.crypto.ec` is not optional: without it an HTTPS handshake from a packaged image
+            // has no EC ciphers and every request fails, which looks like the network being down.
+            // `jdk.unsupported` is for JNA (Sun.misc.Unsafe), which libvlc is reached through.
+            modules("java.naming", "jdk.crypto.ec", "jdk.unsupported", "java.management", "jdk.zipfs")
+            packageName = "ArchiveTune"
+            packageVersion = desktopPackageVersion
+            description = "ArchiveTune for Windows — YouTube Music, with the phone's look."
+            vendor = "Rukamori"
+            copyright = "© 2026 Rukamori. GPL-3.0 licensed."
+            // Shown by the installer. The app is GPL-3.0, so the licence must travel with it.
+            licenseFile.set(project.file("../LICENSE"))
+
+            windows {
+                iconFile.set(project.file("icons/archivetune.ico"))
+                menuGroup = "ArchiveTune"
+                shortcut = true
+                // Per-user by default: a music player should not need an administrator, and the
+                // updater then writes where the user already has rights.
+                perUserInstall = true
+                dirChooser = true
+                // This value keys upgrades. Changing it makes Windows treat the next release as a
+                // different product and install it alongside the old one, so it must never change.
+                upgradeUuid = "09a0912b-02f1-433f-87f0-0c781a87628b"
+            }
+        }
     }
 }
 
