@@ -53,6 +53,16 @@ class VlcPlayerControl(
     private var pendingSeek: Job? = null
 
     /**
+     * The level the user asked for, or null until they ask.
+     *
+     * libvlc can report a level it will not let us change (no audio output in a headless session),
+     * and a slider that springs back after every drag reads as "my change was ignored". Once the
+     * user chooses a level, that choice is what the UI shows.
+     */
+    @Volatile
+    private var volumeSetting: Int? = null
+
+    /**
      * The most recent user-facing resolution failure, or null. Cleared on the next success.
      *
      * Volatile because the UI thread reads it while a resolution completes on [scope].
@@ -181,6 +191,26 @@ class VlcPlayerControl(
     fun durationMs(): Long = player.status().length().coerceAtLeast(0L)
 
     /**
+     * Local output level, 0..100. Deliberately not on [PlayerControl]: volume is where the sound
+     * comes out, not part of the queue being handed to another device.
+     *
+     * libvlc answers -1 when there is no audio output (before the first media is open, or on a
+     * machine with no audio device). Reporting that as 0 would start the UI muted, so the level
+     * last set is reported instead.
+     */
+    fun volume(): Int {
+        volumeSetting?.let { return it }
+        val current = player.audio().volume()
+        return if (current < 0) DEFAULT_VOLUME else current.coerceIn(0, 100)
+    }
+
+    fun setVolume(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        volumeSetting = clamped
+        player.audio().setVolume(clamped)
+    }
+
+    /**
      * libvlc ignores `setTime` until the media is actually playing, so a transfer that starts
      * mid-track would silently start at 0. Poll briefly rather than trusting one call.
      */
@@ -209,6 +239,9 @@ class VlcPlayerControl(
     companion object {
         private const val SEEK_POLL_ATTEMPTS = 40
         private const val SEEK_POLL_INTERVAL_MS = 50L
+
+        /** What libvlc uses itself, and what the UI should show until it reports a level. */
+        const val DEFAULT_VOLUME = 80
     }
 }
 

@@ -143,6 +143,30 @@ class DesktopAppRenderTest {
     }
 
     @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders the queue tab at the minimum window size`() {
+        val queue =
+            (1..12).map { index ->
+                TrackRef(
+                    id = "video-$index",
+                    title = "Queued song number $index",
+                    artist = "An artist",
+                    durationMs = 200_000L,
+                )
+            }
+        val png =
+            renderToFile(
+                900,
+                600,
+                playing = true,
+                name = "queue",
+                tab = DesktopTab.Queue,
+                queue = queue,
+            )
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
     private fun renderToFile(
         width: Int,
         height: Int,
@@ -150,6 +174,8 @@ class DesktopAppRenderTest {
         name: String,
         darkTheme: Boolean = false,
         browse: BrowseUiState = BrowseUiState(),
+        tab: DesktopTab = DesktopTab.Search,
+        queue: List<TrackRef> = emptyList(),
     ): File {
         val state =
             DeviceState(
@@ -179,6 +205,8 @@ class DesktopAppRenderTest {
                             onNext = {},
                             onPlayPause = {},
                             browse = browse,
+                            tab = tab,
+                            queue = queue,
                         )
                     }
                 }

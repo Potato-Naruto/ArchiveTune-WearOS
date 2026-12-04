@@ -32,6 +32,15 @@ Prerequisites:
 - **Play a YouTube video id.** It is resolved to an audio URL through `:core`'s InnerTube client
   and played by libvlc. A failure is shown under the artist line in the window, in words that name
   the video, rather than swallowed.
+- **A queue you can see.** A second tab lists everything queued, marks where playback is, and plays
+  from any row. It is the same list the engine walks — one entry point sets both — so the tab cannot
+  drift from what Next will actually play.
+- **Volume.** A slider with a mute toggle and a speaker glyph that changes with the level. libvlc
+  answers `-1` (or refuses to change) on a machine with no audio output, so the level the user sets
+  is what the slider shows; otherwise it would spring back after every drag.
+- **Artwork.** Covers come from the `thumbnail` already carried on the wire's `TrackRef`, through
+  Coil 3 with an explicit OkHttp fetcher. A track with no cover gets a drawn note glyph, so a
+  missing image looks deliberate instead of like a broken row.
 - The now-playing bar is pinned to the bottom, so the transport never moves when results arrive.
 - The colour scheme is generated from the same seed as the phone (`#ED5564`, `TonalSpot`) through
   the same library, so the desktop is on-brand rather than Material 3 default purple.
@@ -75,8 +84,6 @@ silence or a 403 mid-track.
 | Missing | Consequence today |
 |---|---|
 | Browsing beyond search (home, library, album, artist, playlist) | Search works, but there is no home feed or library, and an album/artist row in the results opens nothing. |
-| Queue view | Next and Previous walk the result list, but the queue itself is not shown, so the upcoming track is invisible. |
-| Artwork | The list and the now-playing bar are text only; cover images are not loaded. |
 | Devices-sync peer | The phone cannot "play on" the desktop. `:devicesync` is linked and the player implements the shared `PlayerControl`, but nothing speaks the protocol over the network. |
 | Packaging | No `jpackage` task, no MSI/EXE. `--type app-image` works on this machine; MSI/EXE needs WiX Toolset 3.14, which is not installed. |
 | Player surface (milestone 5) | No full-screen now-playing view, lyrics or mini-player; the mirrored UI is partial. |
@@ -105,6 +112,9 @@ Milestone 1 is not "done" because it compiles. This is what was actually run, an
 | Results, empty and error states lay out at 900×600 | Off-screen renders in both light and dark schemes, images inspected |
 | The scheme is the phone's scheme | Rendered dark PNG confirms the `#ED5564`-derived palette, not Material 3 default purple |
 | A corrected query wins over the one in flight | `BrowseControllerTest`: an abandoned request answering late cannot overwrite newer results |
+| Cover art really decodes and paints | `TrackArtworkTest`: a loopback HTTP server serves a magenta PNG through the same OkHttp fetcher `Main` registers, and the centre pixel is sampled on each render until it turns magenta. A `file:` probe failed first — Coil's JVM core has no file fetcher — which is why the test uses HTTP, the real path |
+| The volume slider cannot spring back | `VlcPlayerControlTest` against real libvlc: a level that is set is the level read back, and out-of-range input clamps. This session has no audio output, so the engine-reported value is not usable — the test pins the contract the slider depends on |
+| The queue tab lays out at 900×600 | `DesktopAppRenderTest` renders 12 queued rows with the current-track marker; image inspected |
 
 The network tests are skipped, not failed, without the flag — a missing network is an environment
 fact. To run them:

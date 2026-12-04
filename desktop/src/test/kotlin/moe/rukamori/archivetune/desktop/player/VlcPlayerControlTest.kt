@@ -144,6 +144,24 @@ class VlcPlayerControlTest {
     }
 
     @Test
+    fun `volume set on the engine is what the UI reads back`() {
+        val control = newControl()
+        control.playQueue(listOf(track(wavs[0])), index = 0, positionMs = 0L, title = null)
+        assertTrue("never started", waitUntil(10_000) { control.currentState()?.playing == true })
+
+        control.setVolume(30)
+
+        // On a machine with an audio output libvlc reports the applied level; in this headless
+        // session it reports -1, and the remembered setting is what the UI shows. Either way the
+        // level that was set must be the level that comes back — that is the contract the slider
+        // depends on, and it is what regressed when the fallback returned a constant.
+        assertEquals(30, control.volume())
+
+        control.setVolume(150)
+        assertEquals("volume must stay inside the slider's range", 100, control.volume())
+    }
+
+    @Test
     fun `the queue is reported in wire terms`() {
         val control = newControl()
         val queue = listOf(track(wavs[0]), track(wavs[1]))

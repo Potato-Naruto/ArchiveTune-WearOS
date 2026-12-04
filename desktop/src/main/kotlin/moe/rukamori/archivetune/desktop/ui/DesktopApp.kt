@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -28,6 +29,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.VolumeDown
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +41,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,9 +57,16 @@ import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
+import kotlin.math.roundToInt
+
+/** Which pane the middle of the window shows. Hoisted so the choice survives hide-to-tray. */
+enum class DesktopTab {
+    Search,
+    Queue,
+}
 
 /**
- * The application surface: search on top, results in the middle, transport pinned to the bottom.
+ * The application surface: search on top, content in the middle, transport pinned to the bottom.
  *
  * A pure function of its inputs — no polling, no engine reference. The caller owns the poll (see
  * `Main`), which keeps this composable renderable off-screen for layout verification and stops a
@@ -73,6 +86,12 @@ fun DesktopApp(
     onQueryChange: (String) -> Unit = {},
     onSearch: () -> Unit = {},
     onPlayResult: (Int) -> Unit = {},
+    tab: DesktopTab = DesktopTab.Search,
+    onTabChange: (DesktopTab) -> Unit = {},
+    queue: List<TrackRef> = emptyList(),
+    onPlayQueueItem: (Int) -> Unit = {},
+    volume: Int = 80,
+    onVolumeChange: (Int) -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         TopBar(
@@ -81,21 +100,35 @@ fun DesktopApp(
             onSearch = onSearch,
             onOpenFiles = onOpenFiles,
         )
+        Tabs(tab = tab, onTabChange = onTabChange, queueSize = queue.size)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            BrowseContent(
-                browse = browse,
-                nowPlayingId = state?.track?.id,
-                onPlayResult = onPlayResult,
-                onRetry = onSearch,
-            )
+            when (tab) {
+                DesktopTab.Search ->
+                    BrowseContent(
+                        browse = browse,
+                        nowPlayingId = state?.track?.id,
+                        onPlayResult = onPlayResult,
+                        onRetry = onSearch,
+                    )
+
+                DesktopTab.Queue ->
+                    QueueContent(
+                        queue = queue,
+                        currentIndex = state?.index ?: -1,
+                        nowPlayingId = state?.track?.id,
+                        onPlayQueueItem = onPlayQueueItem,
+                    )
+            }
         }
 
         NowPlayingBar(
             state = state,
             durationMs = durationMs,
             resolveError = resolveError,
+            volume = volume,
+            onVolumeChange = onVolumeChange,
             onSeek = onSeek,
             onPrevious = onPrevious,
             onNext = onNext,
@@ -134,6 +167,29 @@ private fun TopBar(
             Spacer(Modifier.width(8.dp))
             Text("Open files…")
         }
+    }
+}
+
+@Composable
+private fun Tabs(
+    tab: DesktopTab,
+    onTabChange: (DesktopTab) -> Unit,
+    queueSize: Int,
+) {
+    TabRow(
+        selectedTabIndex = tab.ordinal,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Tab(
+            selected = tab == DesktopTab.Search,
+            onClick = { onTabChange(DesktopTab.Search) },
+            text = { Text("Search") },
+        )
+        Tab(
+            selected = tab == DesktopTab.Queue,
+            onClick = { onTabChange(DesktopTab.Queue) },
+            text = { Text(if (queueSize > 0) "Queue ($queueSize)" else "Queue") },
+        )
     }
 }
 
@@ -178,10 +234,10 @@ private fun BrowseContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp),
             )
-            SearchResults(
-                results = browse.results,
-                nowPlayingId = nowPlayingId,
+            TrackList(
+                tracks = browse.results,
                 onPlay = onPlayResult,
+                nowPlayingId = nowPlayingId,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }
@@ -224,6 +280,50 @@ private fun BrowseContent(
 }
 
 @Composable
+private fun QueueContent(
+    queue: List<TrackRef>,
+    currentIndex: Int,
+    nowPlayingId: String?,
+    onPlayQueueItem: (Int) -> Unit,
+) {
+    if (queue.isEmpty()) {
+        CenteredMessage {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                contentDescription = null,
+                modifier = Modifier.size(40.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("Nothing queued yet", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Play a search result and the songs around it become the queue.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        val position = if (currentIndex in queue.indices) " · ${currentIndex + 1} of ${queue.size}" else ""
+        Text(
+            text = songCountLabel(queue.size) + position,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp),
+        )
+        TrackList(
+            tracks = queue,
+            onPlay = onPlayQueueItem,
+            nowPlayingId = nowPlayingId,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
 private fun CenteredMessage(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -246,6 +346,8 @@ private fun NowPlayingBar(
     state: DeviceState?,
     durationMs: Long,
     resolveError: String?,
+    volume: Int,
+    onVolumeChange: (Int) -> Unit,
     onSeek: (Long) -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -255,6 +357,8 @@ private fun NowPlayingBar(
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TrackArtwork(url = state?.track?.thumbnail, size = 48.dp)
+                Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = state?.track?.title ?: "Nothing playing",
@@ -314,6 +418,19 @@ private fun NowPlayingBar(
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.width(48.dp),
                 )
+                Spacer(Modifier.width(12.dp))
+                IconButton(onClick = { onVolumeChange(if (volume > 0) 0 else MUTE_RESTORE) }) {
+                    Icon(
+                        imageVector = volumeIcon(volume),
+                        contentDescription = if (volume > 0) "Mute" else "Unmute",
+                    )
+                }
+                Slider(
+                    value = volume.coerceIn(0, 100).toFloat(),
+                    onValueChange = { onVolumeChange(it.roundToInt()) },
+                    valueRange = 0f..100f,
+                    modifier = Modifier.width(110.dp),
+                )
             }
         }
     }
@@ -362,6 +479,14 @@ fun MissingVlc(message: String) {
     }
 }
 
+/** Which speaker glyph matches [volume], so the icon itself says where the slider is. */
+internal fun volumeIcon(volume: Int): androidx.compose.ui.graphics.vector.ImageVector =
+    when {
+        volume <= 0 -> Icons.Rounded.VolumeOff
+        volume < 50 -> Icons.Rounded.VolumeDown
+        else -> Icons.Rounded.VolumeUp
+    }
+
 /**
  * "1 song" rather than "1 songs". The list is the only thing on screen, so a wrong plural is the
  * kind of detail that makes an app read as unfinished.
@@ -400,5 +525,7 @@ internal fun chooseAudioFiles(): List<File> {
     dialog.isVisible = true
     return dialog.files?.toList().orEmpty()
 }
+
+private const val MUTE_RESTORE = 80
 
 private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "m4a", "aac", "opus", "ogg", "wav", "webm")

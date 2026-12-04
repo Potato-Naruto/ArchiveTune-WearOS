@@ -24,6 +24,10 @@ dependencies {
     // than a hand-copied table of hex values. The published artifact is multiplatform and this
     // resolves to material-kolor-jvm.
     implementation("com.materialkolor:material-kolor:5.0.0-alpha07")
+    // Coil 3 is multiplatform; the JVM variants of coil-compose and the OkHttp network fetcher
+    // are what the phone already uses for the same thumbnails.
+    implementation(libs.coil)
+    implementation(libs.coil.network.okhttp)
     implementation(libs.coroutines.core)
     implementation(project(":devicesync"))
     // :core is a plain kotlin("jvm") module, so everything in it is JVM-usable by construction:

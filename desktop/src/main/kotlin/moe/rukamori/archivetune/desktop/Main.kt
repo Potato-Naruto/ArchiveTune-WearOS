@@ -13,6 +13,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +27,9 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import coil3.ImageLoader
+import coil3.compose.setSingletonImageLoaderFactory
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.desktop.browse.BrowseController
 import moe.rukamori.archivetune.desktop.browse.SearchRepository
@@ -34,6 +38,7 @@ import moe.rukamori.archivetune.desktop.stream.InnerTubeStreamResolver
 import moe.rukamori.archivetune.desktop.ui.ArchiveTuneTheme
 import moe.rukamori.archivetune.desktop.ui.CloseAction
 import moe.rukamori.archivetune.desktop.ui.DesktopApp
+import moe.rukamori.archivetune.desktop.ui.DesktopTab
 import moe.rukamori.archivetune.desktop.ui.MissingVlc
 import moe.rukamori.archivetune.desktop.ui.TrayIconPainter
 import moe.rukamori.archivetune.desktop.ui.chooseAudioFiles
@@ -41,6 +46,7 @@ import moe.rukamori.archivetune.desktop.ui.closeAction
 import moe.rukamori.archivetune.desktop.ui.filesToTracks
 import moe.rukamori.archivetune.desktop.ui.playPauseLabel
 import moe.rukamori.archivetune.devicesync.session.DeviceState
+import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import java.awt.Dimension
 import java.awt.Frame
 import java.awt.SystemTray
@@ -51,6 +57,14 @@ fun main() {
     val opened = openVlcPlayer(InnerTubeStreamResolver())
 
     application {
+        // Registered explicitly rather than relying on service-loader discovery: a missing network
+        // fetcher would leave every cover permanently blank with no error to notice.
+        setSingletonImageLoaderFactory { context ->
+            ImageLoader.Builder(context)
+                .components { add(OkHttpNetworkFetcherFactory()) }
+                .build()
+        }
+
         val control = opened.getOrNull()
 
         // Playback state is hoisted to application scope rather than living in the window, because
@@ -58,6 +72,21 @@ fun main() {
         // bug a second copy of this state would introduce.
         val state = remember { mutableStateOf<DeviceState?>(null) }
         val duration = remember { mutableLongStateOf(0L) }
+        // The queue is not on the wire's DeviceState (only its length and the current index are),
+        // so the UI keeps the list it handed to the engine. It is the same list the engine walks.
+        val queue = remember { mutableStateOf<List<TrackRef>>(emptyList()) }
+        val tab = remember { mutableStateOf(DesktopTab.Search) }
+        val volume = remember { mutableIntStateOf(80) }
+
+        // One entry point for "play this list from here", so the queue the UI shows can never
+        // disagree with the queue the engine walks.
+        val playQueue: (List<TrackRef>, Int) -> Unit = { tracks, index ->
+            val player = control
+            if (player != null && tracks.isNotEmpty()) {
+                queue.value = tracks
+                player.playQueue(tracks = tracks, index = index, positionMs = 0L, title = null)
+            }
+        }
         val windowRef = remember { mutableStateOf<ComposeWindow?>(null) }
         // Search lives at application scope for the same reason playback state does: the window
         // can be hidden to the tray and shown again, and the results should still be there.
@@ -71,6 +100,11 @@ fun main() {
             }
 
         if (control != null) {
+            LaunchedEffect(control) {
+                // The engine is the source of truth for volume at startup; after that the slider
+                // is, because nothing else changes it.
+                volume.intValue = control.volume()
+            }
             LaunchedEffect(control) {
                 while (true) {
                     state.value = control.currentState()
@@ -130,14 +164,7 @@ fun main() {
                             durationMs = duration.longValue,
                             onOpenFiles = {
                                 val files = chooseAudioFiles()
-                                if (files.isNotEmpty()) {
-                                    control.playQueue(
-                                        tracks = filesToTracks(files),
-                                        index = 0,
-                                        positionMs = 0L,
-                                        title = null,
-                                    )
-                                }
+                                if (files.isNotEmpty()) playQueue(filesToTracks(files), 0)
                             },
                             onSeek = control::seekTo,
                             onPrevious = control::skipPrevious,
@@ -149,18 +176,15 @@ fun main() {
                             browse = browse.state,
                             onQueryChange = browse::onQueryChange,
                             onSearch = browse::search,
-                            onPlayResult = { index ->
-                                val results = browse.state.results
-                                if (index in results.indices) {
-                                    // The whole result list becomes the queue: playing one row and
-                                    // leaving Next with nowhere to go is not a queue.
-                                    control.playQueue(
-                                        tracks = results,
-                                        index = index,
-                                        positionMs = 0L,
-                                        title = null,
-                                    )
-                                }
+                            onPlayResult = { index -> playQueue(browse.state.results, index) },
+                            tab = tab.value,
+                            onTabChange = { tab.value = it },
+                            queue = queue.value,
+                            onPlayQueueItem = { index -> playQueue(queue.value, index) },
+                            volume = volume.intValue,
+                            onVolumeChange = {
+                                volume.intValue = it
+                                control.setVolume(it)
                             },
                         )
                     } else {
