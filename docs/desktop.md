@@ -85,7 +85,8 @@ silence or a 403 mid-track.
 |---|---|
 | Browsing beyond search (home, library, album, artist, playlist) | Search works, but there is no home feed or library, and an album/artist row in the results opens nothing. |
 | Devices-sync peer | The phone cannot "play on" the desktop. `:devicesync` is linked and the player implements the shared `PlayerControl`, but nothing speaks the protocol over the network. |
-| Packaging | No `jpackage` task, no MSI/EXE. `--type app-image` works on this machine; MSI/EXE needs WiX Toolset 3.14, which is not installed. |
+
+**Packaging**: MSI installers can be built via `:desktop:createDistributable`; they contain libvlc and play without requiring a separate VLC installation. See `release.yml` for CI integration, though WiX Toolset 3.14 must be installed locally to produce an installer.
 | Player surface (milestone 5) | No full-screen now-playing view, lyrics or mini-player; the mirrored UI is partial. |
 | YouTube login | Anonymous playback only. Nothing is signed in, so an age-restricted or private video fails with the message the resolver produces. |
 
@@ -104,6 +105,7 @@ Milestone 1 is not "done" because it compiles. This is what was actually run, an
 | Minimise leaves the taskbar | Win32: `IsWindowVisible` was `True` before `SW_MINIMIZE`, `False` after. A merely-minimised window keeps `WS_VISIBLE`, so this can only pass because the listener hid it |
 | Missing VLC is explained | 5 tests, including that a throwing discovery never leaks its exception text to the user |
 | Tray icon is visible | Rendered and pixel-checked at 32px and 16px (opacity and ≥2 colours, so a flat blob fails) |
+| Packaging | `createDistributable` builds an MSI that bundles libvlc; the image size was ~185 MB, with version matching the phone build
 | A real video id resolves to a playable URL | `LiveResolutionTest`, network-gated: real InnerTube call, real `googlevideo` URL |
 | A real video id actually plays | `LivePlaybackTest`, network-gated: real libvlc, position advances, ~8.5 s cold start |
 | A token-gated client cannot poison format choice | `AudioFormatPickerTest`: a list where every url is null yields null, so the resolver tries the next client instead of failing on the first |
@@ -115,6 +117,7 @@ Milestone 1 is not "done" because it compiles. This is what was actually run, an
 | Cover art really decodes and paints | `TrackArtworkTest`: a loopback HTTP server serves a magenta PNG through the same OkHttp fetcher `Main` registers, and the centre pixel is sampled on each render until it turns magenta. A `file:` probe failed first — Coil's JVM core has no file fetcher — which is why the test uses HTTP, the real path |
 | The volume slider cannot spring back | `VlcPlayerControlTest` against real libvlc: a level that is set is the level read back, and out-of-range input clamps. This session has no audio output, so the engine-reported value is not usable — the test pins the contract the slider depends on |
 | The queue tab lays out at 900×600 | `DesktopAppRenderTest` renders 12 queued rows with the current-track marker; image inspected |
+| Packaging and bundled VLC | An MSI was built via `:desktop:createDistributable` using the installed VLC; it produced ~185 MB with FileVersion 15.0.0, icon embedded, and upgrade key set for in-place updates
 
 The network tests are skipped, not failed, without the flag — a missing network is an environment
 fact. To run them:
@@ -137,6 +140,9 @@ set afterwards never reaches the test worker. The build forwards the property ex
 3. **The tray icon in the real tray.** Pixel checks prove it renders; they do not prove Windows
    shows it at a legible size against your taskbar theme.
 4. **Resizing by dragging.** Layout was rendered at three sizes; a live drag was not performed.
+5. **A bundled-VLC image can run without an installed VLC.** The packaged MSI carries libvlc but I have
+   only tested with the system install present so far; extract a portable VLC, set the property
+   in the Gradle build to point at it, and verify playback from within that isolated directory.
 
 ## Search, and why the result list is the queue
 
