@@ -1,8 +1,9 @@
 # ArchiveTune Desktop (Windows)
 
 A native Windows build of ArchiveTune in `:desktop`, sharing the data layer with the phone rather
-than reimplementing it. This document covers **milestones 1–2**: the module, the player, the
-window/tray lifecycle, and YouTube stream resolution. Design authority is
+than reimplementing it. This document covers **milestones 1–2 and the search/queue part of
+milestone 4**: the module, the player, the window/tray lifecycle, YouTube stream resolution,
+searching, and the queue. Design authority is
 [`superpowers/specs/2026-12-03-desktop-app-design.md`](superpowers/specs/2026-12-03-desktop-app-design.md).
 
 ## Run it
@@ -23,10 +24,17 @@ Prerequisites:
 ## What works today
 
 - A 1280×800 window (minimum 900×600) that resizes to any aspect ratio.
+- **Search YouTube Music.** Type a query and press Enter or the button. Results are songs only;
+  clicking one makes the whole result list the queue, so Next and Previous have somewhere to go.
+  A corrected query supersedes the request already in flight, and a failure names the reason and
+  offers a retry instead of leaving a spinner turning forever.
 - Open local audio files, then play/pause, skip forward/back, and seek with a transport clock.
 - **Play a YouTube video id.** It is resolved to an audio URL through `:core`'s InnerTube client
   and played by libvlc. A failure is shown under the artist line in the window, in words that name
   the video, rather than swallowed.
+- The now-playing bar is pinned to the bottom, so the transport never moves when results arrive.
+- The colour scheme is generated from the same seed as the phone (`#ED5564`, `TonalSpot`) through
+  the same library, so the desktop is on-brand rather than Material 3 default purple.
 - Minimising hides the window instead of sending it to the taskbar, so playback continues out of
   the way. The tray menu is the way back and carries Show / Play-Pause / Next / Previous / Quit.
 - Closing hides to the tray **only when a tray exists**; otherwise it quits. Hiding with nowhere to
@@ -66,10 +74,12 @@ silence or a 403 mid-track.
 
 | Missing | Consequence today |
 |---|---|
-| Browsing UI (home, search, library, album, artist, playlist) | The app can play a video id, but there is no way to find one: no search, no home, no library. |
+| Browsing beyond search (home, library, album, artist, playlist) | Search works, but there is no home feed or library, and an album/artist row in the results opens nothing. |
+| Queue view | Next and Previous walk the result list, but the queue itself is not shown, so the upcoming track is invisible. |
+| Artwork | The list and the now-playing bar are text only; cover images are not loaded. |
 | Devices-sync peer | The phone cannot "play on" the desktop. `:devicesync` is linked and the player implements the shared `PlayerControl`, but nothing speaks the protocol over the network. |
 | Packaging | No `jpackage` task, no MSI/EXE. `--type app-image` works on this machine; MSI/EXE needs WiX Toolset 3.14, which is not installed. |
-| Mobile-matching look | Material 3 defaults only. The mirrored UI is milestone 4–5. |
+| Player surface (milestone 5) | No full-screen now-playing view, lyrics or mini-player; the mirrored UI is partial. |
 | YouTube login | Anonymous playback only. Nothing is signed in, so an age-restricted or private video fails with the message the resolver produces. |
 
 ## Verification status
@@ -91,6 +101,10 @@ Milestone 1 is not "done" because it compiles. This is what was actually run, an
 | A real video id actually plays | `LivePlaybackTest`, network-gated: real libvlc, position advances, ~8.5 s cold start |
 | A token-gated client cannot poison format choice | `AudioFormatPickerTest`: a list where every url is null yields null, so the resolver tries the next client instead of failing on the first |
 | A slow resolution cannot play over a newer one | `LatestRequestTest` plus the guard in `VlcPlayerControl` |
+| Search returns real songs from the live service | `LiveSearchTest`, network-gated: real query, non-empty tracks with ids and titles. Measured 34.8 s on a cold process, most of it the visitor-data round trip |
+| Results, empty and error states lay out at 900×600 | Off-screen renders in both light and dark schemes, images inspected |
+| The scheme is the phone's scheme | Rendered dark PNG confirms the `#ED5564`-derived palette, not Material 3 default purple |
+| A corrected query wins over the one in flight | `BrowseControllerTest`: an abandoned request answering late cannot overwrite newer results |
 
 The network tests are skipped, not failed, without the flag — a missing network is an environment
 fact. To run them:
@@ -113,6 +127,30 @@ set afterwards never reaches the test worker. The build forwards the property ex
 3. **The tray icon in the real tray.** Pixel checks prove it renders; they do not prove Windows
    shows it at a legible size against your taskbar theme.
 4. **Resizing by dragging.** Layout was rendered at three sizes; a live drag was not performed.
+
+## Search, and why the result list is the queue
+
+Search runs `YouTube.search(query, SearchFilter.FILTER_SONG)` through the same `:core` client and
+the same visitor-data gate as resolution (`ensureVisitorDataOnce`). That sharing is deliberate: a
+search warms the session playback is about to use, and a JVM with no visitor data is what YouTube
+treats as suspicious in the first place.
+
+`toSongQueue()` keeps only `SongItem`s. Albums, artists and playlists are containers — queueing one
+would hand the player a browse id and ask it to resolve that as a video id, which fails with a
+confusing message in place of opening the album.
+
+`BrowseController` owns ordering: one request at a time, a changed query cancels the request in
+flight, and a late answer from the abandoned request is dropped. Pressing Enter twice on unchanged
+text is a no-op rather than a second round trip.
+
+| File | Responsibility |
+|---|---|
+| `browse/SearchRepository.kt` | `YouTube.search` behind `SongSearch`, visitor-data gate, page → tracks |
+| `browse/SongQueue.kt` | Pure: `List<YTItem>` → `List<TrackRef>`, seconds → milliseconds |
+| `browse/BrowseController.kt` | Search state machine: one request, last query wins, failures as messages |
+| `ui/DesktopApp.kt` | The shell: search bar, results, pinned transport |
+| `ui/SearchPane.kt` | Search field (Enter submits) and the result list |
+| `ui/ArchiveTuneTheme.kt` | The phone's scheme from the phone's seed |
 
 ## Why VLCJ
 

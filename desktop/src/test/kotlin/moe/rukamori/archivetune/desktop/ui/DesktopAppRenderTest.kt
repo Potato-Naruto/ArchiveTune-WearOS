@@ -8,11 +8,11 @@
 
 package moe.rukamori.archivetune.desktop.ui
 
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
+import moe.rukamori.archivetune.desktop.browse.BrowseUiState
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import org.jetbrains.skia.EncodedImageFormat
@@ -33,7 +33,7 @@ class DesktopAppRenderTest {
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun `renders a playing track at the default window size`() {
-        val png = renderToFile(WIDTH, HEIGHT, playing = true)
+        val png = renderToFile(WIDTH, HEIGHT, playing = true, name = "playing")
         assertTrue("no image written", png.length() > 0L)
         assertTrue("image was suspiciously small: ${png.length()} bytes", png.length() > 2_000L)
     }
@@ -41,7 +41,7 @@ class DesktopAppRenderTest {
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun `renders at the minimum window size without throwing`() {
-        val png = renderToFile(900, 600, playing = false)
+        val png = renderToFile(900, 600, playing = false, name = "minimum")
         assertTrue(png.length() > 2_000L)
     }
 
@@ -49,7 +49,96 @@ class DesktopAppRenderTest {
     @Test
     fun `renders a very wide, short window without throwing`() {
         // Review Focus 3: an extreme aspect ratio must not crash the layout.
-        val png = renderToFile(1_600, 620, playing = true)
+        val png = renderToFile(1_600, 620, playing = true, name = "wide")
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders search results at the minimum window size`() {
+        val results =
+            (1..40).map { index ->
+                TrackRef(
+                    id = "video-$index",
+                    title = "Result number $index with a reasonably long title for ellipsis",
+                    artist = "An artist with a name",
+                    durationMs = (180 + index) * 1_000L,
+                )
+            }
+        val png =
+            renderToFile(
+                900,
+                600,
+                playing = true,
+                name = "search-results",
+                browse =
+                    BrowseUiState(
+                        query = "daft punk",
+                        results = results,
+                        hasSearched = true,
+                        searchedQuery = "daft punk",
+                    ),
+            )
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders the empty-result and failed search states without throwing`() {
+        val empty =
+            renderToFile(
+                900,
+                600,
+                playing = false,
+                name = "search-empty",
+                browse = BrowseUiState(query = "zzzz", hasSearched = true, searchedQuery = "zzzz"),
+            )
+        assertTrue(empty.length() > 2_000L)
+
+        val failed =
+            renderToFile(
+                900,
+                600,
+                playing = false,
+                name = "search-failed",
+                browse =
+                    BrowseUiState(
+                        query = "anything",
+                        hasSearched = true,
+                        searchedQuery = "anything",
+                        error = "Could not reach YouTube. Check the network connection.",
+                    ),
+            )
+        assertTrue(failed.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders the dark scheme at the default window size`() {
+        val results =
+            (1..6).map { index ->
+                TrackRef(
+                    id = "video-$index",
+                    title = "Result number $index",
+                    artist = "An artist",
+                    durationMs = 200_000L,
+                )
+            }
+        val png =
+            renderToFile(
+                WIDTH,
+                HEIGHT,
+                playing = true,
+                name = "dark",
+                darkTheme = true,
+                browse =
+                    BrowseUiState(
+                        query = "daft punk",
+                        results = results,
+                        hasSearched = true,
+                        searchedQuery = "daft punk",
+                    ),
+            )
         assertTrue(png.length() > 2_000L)
     }
 
@@ -58,6 +147,9 @@ class DesktopAppRenderTest {
         width: Int,
         height: Int,
         playing: Boolean,
+        name: String,
+        darkTheme: Boolean = false,
+        browse: BrowseUiState = BrowseUiState(),
     ): File {
         val state =
             DeviceState(
@@ -76,7 +168,7 @@ class DesktopAppRenderTest {
 
         val scene =
             ImageComposeScene(width = width, height = height, density = Density(1f)) {
-                MaterialTheme {
+                ArchiveTuneTheme(darkTheme = darkTheme) {
                     Surface {
                         DesktopApp(
                             state = state,
@@ -86,6 +178,7 @@ class DesktopAppRenderTest {
                             onPrevious = {},
                             onNext = {},
                             onPlayPause = {},
+                            browse = browse,
                         )
                     }
                 }
@@ -93,7 +186,7 @@ class DesktopAppRenderTest {
         // ImageComposeScene has close() but does not implement AutoCloseable, so `use` is not
         // available. try/finally gives the same guarantee.
         return try {
-            scene.renderToPng(width, height)
+            scene.renderToPng(width, height, name)
         } finally {
             scene.close()
         }
@@ -103,12 +196,13 @@ class DesktopAppRenderTest {
     private fun ImageComposeScene.renderToPng(
         width: Int,
         height: Int,
+        name: String,
     ): File {
         val image = render()
         assertEquals(width, image.width)
         assertEquals(height, image.height)
         val data = checkNotNull(image.encodeToData(EncodedImageFormat.PNG)) { "skia could not encode" }
-        val out = File(System.getProperty("java.io.tmpdir"), "archivetune-desktop-${width}x$height.png")
+        val out = File(System.getProperty("java.io.tmpdir"), "archivetune-desktop-$name-${width}x$height.png")
         out.writeBytes(data.bytes)
         return out
     }

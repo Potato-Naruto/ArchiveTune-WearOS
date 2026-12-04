@@ -20,6 +20,10 @@ dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
+    // Same palette generator the phone uses, so the desktop scheme is the app's scheme rather
+    // than a hand-copied table of hex values. The published artifact is multiplatform and this
+    // resolves to material-kolor-jvm.
+    implementation("com.materialkolor:material-kolor:5.0.0-alpha07")
     implementation(libs.coroutines.core)
     implementation(project(":devicesync"))
     // :core is a plain kotlin("jvm") module, so everything in it is JVM-usable by construction:
@@ -30,6 +34,7 @@ dependencies {
     // separately would pin a version that does not exist for every vlcj release.
     implementation(libs.vlcj)
     testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }
 
 compose.desktop {

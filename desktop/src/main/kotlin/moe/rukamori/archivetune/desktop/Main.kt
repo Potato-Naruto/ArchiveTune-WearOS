@@ -9,7 +9,6 @@
 package moe.rukamori.archivetune.desktop
 
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -17,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.unit.DpSize
@@ -27,8 +27,11 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.delay
+import moe.rukamori.archivetune.desktop.browse.BrowseController
+import moe.rukamori.archivetune.desktop.browse.SearchRepository
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
 import moe.rukamori.archivetune.desktop.stream.InnerTubeStreamResolver
+import moe.rukamori.archivetune.desktop.ui.ArchiveTuneTheme
 import moe.rukamori.archivetune.desktop.ui.CloseAction
 import moe.rukamori.archivetune.desktop.ui.DesktopApp
 import moe.rukamori.archivetune.desktop.ui.MissingVlc
@@ -56,6 +59,10 @@ fun main() {
         val state = remember { mutableStateOf<DeviceState?>(null) }
         val duration = remember { mutableLongStateOf(0L) }
         val windowRef = remember { mutableStateOf<ComposeWindow?>(null) }
+        // Search lives at application scope for the same reason playback state does: the window
+        // can be hidden to the tray and shown again, and the results should still be there.
+        val scope = rememberCoroutineScope()
+        val browse = remember { BrowseController(SearchRepository(), scope) }
         val traySupported =
             remember {
                 // Headless sessions have no tray; isSupported() reports false rather than throwing
@@ -100,6 +107,7 @@ fun main() {
                 }
             },
             title = "ArchiveTune",
+            icon = TrayIconPainter,
             state = rememberWindowState(size = DpSize(1280.dp, 800.dp)),
         ) {
             LaunchedEffect(window, traySupported) {
@@ -114,7 +122,7 @@ fun main() {
                 }
             }
 
-            MaterialTheme {
+            ArchiveTuneTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     if (control != null) {
                         DesktopApp(
@@ -138,6 +146,22 @@ fun main() {
                                 if (state.value?.playing == true) control.pause() else control.resume()
                             },
                             resolveError = control.lastResolveError,
+                            browse = browse.state,
+                            onQueryChange = browse::onQueryChange,
+                            onSearch = browse::search,
+                            onPlayResult = { index ->
+                                val results = browse.state.results
+                                if (index in results.indices) {
+                                    // The whole result list becomes the queue: playing one row and
+                                    // leaving Next with nowhere to go is not a queue.
+                                    control.playQueue(
+                                        tracks = results,
+                                        index = index,
+                                        positionMs = 0L,
+                                        title = null,
+                                    )
+                                }
+                            },
                         )
                     } else {
                         MissingVlc(opened.exceptionOrNull()?.message ?: "VLC could not be started.")
