@@ -136,7 +136,7 @@ Lyrics, queue and the mini-player follow the Android layout so the two apps read
 | Risk | Mitigation |
 |---|---|
 | CMP 1.13.0 + Kotlin 2.4.0 + AGP 9.2.1 conflict in one build | Milestone 0 spike, before any real code |
-| Desktop YouTube playback hits PO-token/throttling walls the phone avoids | Milestone 2 measured early; `:core` already carries PO-token plumbing |
+| Desktop YouTube playback hits PO-token/throttling walls the phone avoids | **Measured 2026-12-03, resolved.** The wall was visitor data, not PO tokens: a bare JVM sends none and is refused. With `YouTube.visitorData` set, `VISIONOS` and `ANDROID_VR_1_65_10` resolve 6/6 tested videos. The PO-token clients are excluded, not worked around — this build cannot mint tokens (WebView-only), and does not need to. |
 | VLC runtime bundling bloats the installer | Measure at milestone 6; system-VLC fallback for dev |
 | Stream resolution differs enough that `:app`'s tier order is wrong on desktop | Keep the desktop extractor behind the same interface, so tiers stay swappable |
 | Scope creep into the phone's full settings surface | Non-goals list above is the contract |
@@ -144,7 +144,8 @@ Lyrics, queue and the mini-player follow the Android layout so the two apps read
 ## Verification
 
 - Milestone 0: `./gradlew :desktop:run` opens a window.
-- Milestone 2: a real track resolves and plays; logged URL, not a mocked one.
+- Milestone 2: **done 2026-12-03.** A real track resolves and plays; the logged URL is a real
+  `googlevideo` one, not a mock (`LiveResolutionTest`, `LivePlaybackTest`, both network-gated).
 - Milestone 3: the `docs/devices-sync.md` checklist, run against a real phone on the same Wi-Fi.
 - Milestone 4+: JVM unit tests for view models and formatting logic, matching the phone's
   `PlayOnStateTest` approach; UI checked by running it.
