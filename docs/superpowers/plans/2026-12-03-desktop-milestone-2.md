@@ -158,6 +158,13 @@ git commit -m "feat(desktop): consume :core and prove a real URL resolves on the
 | Live stream: `contentLength` and `approxDurationMs` null (Review Focus 4) | a format is still returned |
 | A format with `url == null` but `signatureCipher != null` | still selectable — the cipher is resolvable |
 | A video-only format (`video/*`, no audio) | never returned |
+| Every format has `url == null` and no cipher (measured: a PO-token-gated client) | null, so the resolver tries the next client |
+| A dubbed track with a higher bitrate than the original | the original track wins (`isDefaultAudioTrack`) |
+
+The last two rows were added after the Task 1 measurement: a token-gated client returns formats
+with every url null, and choosing one turns "try the next client" into "Could not find format url".
+Dubbing matters because a dub is often encoded better than the original, so bitrate alone plays the
+same song in a different language.
 
 - [ ] **Step 1: Write the failing tests**
 
