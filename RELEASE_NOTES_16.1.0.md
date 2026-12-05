@@ -45,7 +45,7 @@ same YouTube Music playlists as the phone.
 ## System requirements
 - Windows 10/11 x64
 - 2 GHz dual-core CPU, 4 GB RAM recommended
-- ~200 MB disk space (bundled libvlc)
+- ~350 MB disk space (bundled libvlc)
 
 ## Install
 Run `ArchiveTune-16.1.0.msi`. The upgrade UUID is unchanged, so it replaces 15.x/16.0.0 in place.

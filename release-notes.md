@@ -34,7 +34,7 @@
 ## System Requirements
 - Windows 10/11 x64
 - 2 GHz dual-core CPU, 4 GB RAM recommended
-- ~200 MB free disk space
+- ~350 MB free disk space
 
 ## Installation
 Run `ArchiveTune-16.1.0.msi`. The upgrade UUID is unchanged, so it replaces 16.0.0 in place and
