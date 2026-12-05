@@ -39,10 +39,19 @@ fun interface StreamResolver {
  *
  * Measured 2026-12-03: `VISIONOS` and `ANDROID_VR_1_65_10` return formats **with** URLs once
  * visitor data is set, for every video tested. `WEB_REMIX`, `WEB`, `MWEB` and `MOBILE` do not:
- * they require a BotGuard PO token, which this fork mints inside an Android WebView. Adding them
- * here would only add latency before the same failure.
+ * they require a BotGuard PO token, which this fork mints inside an Android WebView.
+ *
+ * `MOBILE` is nevertheless kept last, and only as an authenticated fallback: it is the one client
+ * core flags for the device-code OAuth Bearer header, so it is the only way a signed-in session can
+ * authenticate a player request. Signed out it costs one extra round trip after both measured
+ * clients have already failed; signed in it may turn a refusal into a stream.
  */
-internal val DESKTOP_CLIENTS: List<YouTubeClient> = listOf(YouTubeClient.VISIONOS, YouTubeClient.ANDROID_VR_1_65_10)
+internal val DESKTOP_CLIENTS: List<YouTubeClient> =
+    listOf(
+        YouTubeClient.VISIONOS,
+        YouTubeClient.ANDROID_VR_1_65_10,
+        YouTubeClient.MOBILE,
+    )
 
 /**
  * True while [expiresAtMs] is far enough in the future to be worth handing to a player.

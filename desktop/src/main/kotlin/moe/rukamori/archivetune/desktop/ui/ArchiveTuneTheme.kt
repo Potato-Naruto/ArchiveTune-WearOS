@@ -29,6 +29,37 @@ import com.materialkolor.dynamicColorScheme
 val DefaultThemeColor = Color(0xFFED5564)
 
 /**
+ * The palette presets the appearance screen offers, mirroring the phone's colour-source choices.
+ * Names match what a user reads on the phone so the two settings screens describe the same thing.
+ */
+data class ThemePreset(
+    val label: String,
+    val seed: Color,
+)
+
+val themePresets: List<ThemePreset> =
+    listOf(
+        ThemePreset("ArchiveTune", DefaultThemeColor),
+        ThemePreset("Ocean", Color(0xFF4A90D9)),
+        ThemePreset("Forest", Color(0xFF3E8E5A)),
+        ThemePreset("Amber", Color(0xFFD98E2B)),
+        ThemePreset("Violet", Color(0xFF8E5AD9)),
+        ThemePreset("Rose", Color(0xFFD95A8E)),
+    )
+
+/** How the appearance screen resolves the system setting. */
+enum class ThemeMode {
+    System,
+    Light,
+    Dark,
+    ;
+
+    companion object {
+        fun fromStorage(raw: String): ThemeMode = entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: System
+    }
+}
+
+/**
  * Builds the Material 3 scheme the Android app would build for the same seed.
  *
  * `PaletteStyle.TonalSpot` matches `paletteStyleFor()`: the seed's chroma is well above 12, so the
@@ -54,9 +85,36 @@ fun archiveTuneColorScheme(
 
 @Composable
 fun ArchiveTuneTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    mode: ThemeMode = ThemeMode.System,
+    seed: Color = DefaultThemeColor,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = remember(darkTheme) { archiveTuneColorScheme(isDark = darkTheme) }
+    val dark =
+        when (mode) {
+            ThemeMode.System -> isSystemInDarkTheme()
+            ThemeMode.Light -> false
+            ThemeMode.Dark -> true
+        }
+    val colorScheme = remember(dark, seed) { archiveTuneColorScheme(isDark = dark, seed = seed) }
     MaterialTheme(colorScheme = colorScheme, content = content)
+}
+
+/**
+ * Boolean form kept for callers that already know which scheme they want (the render tests).
+ *
+ * It is a real overload rather than a defaulted parameter on [ArchiveTuneTheme] because a call with
+ * no arguments must still mean "follow the system", and `darkTheme: Boolean = isSystemInDarkTheme()`
+ * cannot express the third, system state.
+ */
+@Composable
+fun ArchiveTuneTheme(
+    darkTheme: Boolean,
+    seed: Color = DefaultThemeColor,
+    content: @Composable () -> Unit,
+) {
+    ArchiveTuneTheme(
+        mode = if (darkTheme) ThemeMode.Dark else ThemeMode.Light,
+        seed = seed,
+        content = content,
+    )
 }

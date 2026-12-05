@@ -1,0 +1,313 @@
+/*
+ * ArchiveTune (2026)
+ * © Rukamori — github.com/rukamori
+ * GPL-3.0 License | Contributors: see git history
+ * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
+ * Portions © vossgraves — github.com/vossgraves
+ */
+
+package moe.rukamori.archivetune.desktop.account
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import moe.rukamori.archivetune.innertube.PlaybackAuthState
+import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.innertube.utils.hasYouTubeLoginCookie
+
+/** What the account screen shows. */
+sealed interface AccountState {
+    data object SignedOut : AccountState
+
+    /** A device code has been issued and the desktop is waiting for the user to approve it. */
+    data class AwaitingCode(
+        val code: YtmDeviceOAuth.DeviceCode,
+    ) : AccountState
+
+    data class SignedIn(
+        val name: String,
+        val email: String,
+        val handle: String,
+        /** True when the session can browse the account's library, not merely play. */
+        val libraryEnabled: Boolean,
+    ) : AccountState
+
+    data class Error(
+        val message: String,
+    ) : AccountState
+}
+
+/** The library tab's state. */
+data class LibraryState(
+    val loading: Boolean = false,
+    val playlists: List<PlaylistSummary> = emptyList(),
+    val error: String? = null,
+    val signedOut: Boolean = false,
+    /**
+     * Signed in, but only through the OAuth path. Playlists are served from the YouTube Music web
+     * session, so this state is not an empty library — it is a library that has not been unlocked.
+     */
+    val needsCookie: Boolean = false,
+)
+
+/**
+ * Owns the signed-in session: restores it, starts either sign-in path, applies the credentials to
+ * the shared InnerTube client, and loads the account library.
+ *
+ * The two sign-in paths are not interchangeable and the UI says so:
+ *  - **Google device code** is a real Google login (the phone offers it as its alternative path)
+ *    and authenticates playback, but YouTube Music's library endpoint is cookie-only.
+ *  - **Cookie sign-in** is what makes the account's playlists appear, because `WEB_REMIX` accepts
+ *    nothing else.
+ *
+ * State is Compose state rather than flows: every consumer is a composable in this window, and a
+ * second copy of "am I signed in" would drift from the client's actual auth state.
+ */
+class AccountController(
+    private val store: DesktopAccountStore,
+    private val scope: CoroutineScope,
+    private val oauth: YtmDeviceOAuth = YtmDeviceOAuth(store),
+    private val library: LibraryRepository = LibraryRepository(),
+) {
+    var account: AccountState by mutableStateOf(AccountState.SignedOut)
+        private set
+
+    var libraryState: LibraryState by mutableStateOf(LibraryState())
+        private set
+
+    var settings: DesktopSettings by mutableStateOf(store.loadSettings())
+        private set
+
+    private var loginJob: Job? = null
+
+    /** Applies any saved session at startup. Safe to call once; repeated calls are idempotent. */
+    fun restore() {
+        val session = store.loadSession()
+        if (!session.isSignedIn) {
+            account = AccountState.SignedOut
+            libraryState = LibraryState(signedOut = true)
+            return
+        }
+        // A cookie session is usable immediately; the OAuth token has to be refreshed first, which
+        // is why that path goes through the coroutine.
+        if (session.cookie.isNotBlank()) {
+            YouTube.authState =
+                PlaybackAuthState(
+                    cookie = session.cookie,
+                    visitorData = session.visitorData.takeIf { it.isNotBlank() },
+                    dataSyncId = session.dataSyncId.takeIf { it.isNotBlank() },
+                )
+            account =
+                AccountState.SignedIn(
+                    name = session.accountName,
+                    email = session.accountEmail,
+                    handle = session.accountHandle,
+                    libraryEnabled = true,
+                )
+            refreshLibrary()
+            return
+        }
+        scope.launch {
+            val token = oauth.validAccessToken()
+            if (token == null) {
+                account = AccountState.SignedOut
+                libraryState = LibraryState(signedOut = true)
+            } else {
+                YouTube.authState = PlaybackAuthState(oauthToken = token)
+                account =
+                    AccountState.SignedIn(
+                        name = session.accountName,
+                        email = session.accountEmail,
+                        handle = session.accountHandle,
+                        libraryEnabled = false,
+                    )
+                libraryState = LibraryState(needsCookie = true)
+            }
+        }
+    }
+
+    /**
+     * Starts the Google device-code flow.
+     *
+     * The code is published before polling begins so the screen can show it immediately; polling
+     * then runs for as long as the grant lives (usually a minute or two of user typing).
+     */
+    fun startDeviceLogin() {
+        loginJob?.cancel()
+        loginJob =
+            scope.launch {
+                account = AccountState.SignedOut
+                val code = oauth.requestDeviceCode()
+                if (code == null) {
+                    account = AccountState.Error("Could not reach Google. Check the connection and retry.")
+                    return@launch
+                }
+                account = AccountState.AwaitingCode(code)
+                when (val result = oauth.pollForToken(code)) {
+                    is YtmDeviceOAuth.PollResult.Success -> {
+                        YouTube.authState =
+                            PlaybackAuthState(oauthToken = oauth.validAccessToken() ?: result.session.accessToken)
+                        account =
+                            AccountState.SignedIn(
+                                name = result.session.accountName,
+                                email = result.session.accountEmail,
+                                handle = result.session.accountHandle,
+                                libraryEnabled = false,
+                            )
+                        libraryState = LibraryState(needsCookie = true)
+                    }
+
+                    is YtmDeviceOAuth.PollResult.Failed -> {
+                        account =
+                            AccountState.Error(
+                                when (result.reason) {
+                                    "expired" -> "The sign-in code expired. Start again."
+                                    "access_denied" -> "Sign-in was declined."
+                                    else -> "Sign-in failed (${result.reason})."
+                                },
+                            )
+                    }
+
+                    YtmDeviceOAuth.PollResult.Pending -> Unit
+                }
+            }
+    }
+
+    fun cancelLogin() {
+        loginJob?.cancel()
+        loginJob = null
+        if (account is AccountState.AwaitingCode) account = AccountState.SignedOut
+    }
+
+    /**
+     * Signs in with a copied YouTube Music cookie, which is what unlocks playlists.
+     *
+     * Two things are checked before the cookie is stored: the account menu must answer (rejecting a
+     * stale or truncated copy), and the account's `datasyncId` must be readable. The second is not
+     * optional — `WEB_REMIX` scopes a library browse to a channel through that id, so a cookie
+     * without it authenticates every request but still returns a signed-out library.
+     */
+    fun signInWithCookie(rawCookie: String) {
+        val cookie = rawCookie.trim()
+        if (!hasYouTubeLoginCookie(cookie)) {
+            account = AccountState.Error("That does not look like a YouTube Music cookie. Copy the whole `cookie` value.")
+            return
+        }
+        loginJob?.cancel()
+        loginJob =
+            scope.launch {
+                account = AccountState.SignedOut
+                libraryState = LibraryState(loading = true)
+                YouTube.authState = PlaybackAuthState(cookie = cookie)
+                val info =
+                    try {
+                        YouTube.accountInfo().getOrNull()
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        null
+                    }
+                if (info == null) {
+                    YouTube.authState = PlaybackAuthState()
+                    account = AccountState.Error("The cookie was rejected. Make sure you are signed in to music.youtube.com, then copy it again.")
+                    libraryState = LibraryState()
+                    return@launch
+                }
+                val dataSyncId =
+                    try {
+                        YouTube.accountDataSyncId().getOrNull()
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        null
+                    }
+                if (dataSyncId == null) {
+                    YouTube.authState = PlaybackAuthState()
+                    account =
+                        AccountState.Error(
+                            "The cookie signed in, but the account's channel could not be read. " +
+                                "Open music.youtube.com once, then copy the cookie again.",
+                        )
+                    libraryState = LibraryState()
+                    return@launch
+                }
+
+                val visitorData = YouTube.visitorData
+                YouTube.authState =
+                    PlaybackAuthState(
+                        cookie = cookie,
+                        visitorData = visitorData,
+                        dataSyncId = dataSyncId,
+                    )
+
+                val previous = store.loadSession()
+                // Switching accounts must not leave the previous account's OAuth grant behind:
+                // playback would authenticate as someone the library is not showing.
+                val sameAccount =
+                    previous.accountEmail.isBlank() ||
+                        info.email.isNullOrBlank() ||
+                        previous.accountEmail == info.email
+                val session =
+                    previous.copy(
+                        cookie = cookie,
+                        visitorData = visitorData.orEmpty(),
+                        dataSyncId = dataSyncId,
+                        accountName = info.name,
+                        accountEmail = info.email.orEmpty(),
+                        accountHandle = info.channelHandle.orEmpty(),
+                        accessToken = if (sameAccount) previous.accessToken else "",
+                        refreshToken = if (sameAccount) previous.refreshToken else "",
+                        expiresAt = if (sameAccount) previous.expiresAt else 0L,
+                    )
+                store.saveSession(session)
+                account =
+                    AccountState.SignedIn(
+                        name = info.name,
+                        email = info.email.orEmpty(),
+                        handle = info.channelHandle.orEmpty(),
+                        libraryEnabled = true,
+                    )
+                refreshLibrary()
+            }
+    }
+
+    fun signOut() {
+        loginJob?.cancel()
+        loginJob = null
+        scope.launch {
+            oauth.signOut()
+            YouTube.authState = PlaybackAuthState()
+            account = AccountState.SignedOut
+            libraryState = LibraryState(signedOut = true)
+        }
+    }
+
+    /** Reloads the account's playlists. No-op while signed out of the cookie path. */
+    fun refreshLibrary() {
+        if (account !is AccountState.SignedIn) return
+        if (!(account as AccountState.SignedIn).libraryEnabled) return
+        scope.launch {
+            libraryState = libraryState.copy(loading = true, error = null)
+            val result = library.playlists()
+            libraryState =
+                result.fold(
+                    onSuccess = { LibraryState(loading = false, playlists = it) },
+                    onFailure = { failure ->
+                        LibraryState(
+                            loading = false,
+                            error = failure.message ?: "Could not load playlists.",
+                        )
+                    },
+                )
+        }
+    }
+
+    fun updateSettings(settings: DesktopSettings) {
+        this.settings = settings
+        store.saveSettings(settings)
+    }
+}

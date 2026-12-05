@@ -8,11 +8,13 @@
 
 package moe.rukamori.archivetune.desktop.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,13 +22,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.VolumeDown
@@ -39,18 +47,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import moe.rukamori.archivetune.desktop.account.AccountState
+import moe.rukamori.archivetune.desktop.account.LibraryState
+import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
@@ -62,7 +74,19 @@ import kotlin.math.roundToInt
 /** Which pane the middle of the window shows. Hoisted so the choice survives hide-to-tray. */
 enum class DesktopTab {
     Search,
+    Library,
     Queue,
+    ;
+
+    companion object {
+        /**
+         * Reads the stored tab name. Case-insensitive because the first release wrote lowercase
+         * names into `settings.json`; an unknown value falls back to Search rather than throwing
+         * on a preferences file the user cannot reasonably repair.
+         */
+        fun fromStorage(raw: String): DesktopTab =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: Search
+    }
 }
 
 /**
@@ -92,48 +116,133 @@ fun DesktopApp(
     onPlayQueueItem: (Int) -> Unit = {},
     volume: Int = 80,
     onVolumeChange: (Int) -> Unit = {},
+    library: LibraryState = LibraryState(),
+    accountName: String? = null,
+    onOpenAccount: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onRefreshLibrary: () -> Unit = {},
+    onPlayPlaylist: (PlaylistSummary) -> Unit = {},
+    compactRows: Boolean = false,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        TopBar(
-            browse = browse,
-            onQueryChange = onQueryChange,
-            onSearch = onSearch,
-            onOpenFiles = onOpenFiles,
+    Row(modifier = Modifier.fillMaxSize()) {
+        ArchiveNavigationRail(
+            tab = tab,
+            onTabChange = onTabChange,
+            queueSize = queue.size,
+            accountName = accountName,
+            onOpenAccount = onOpenAccount,
+            onOpenSettings = onOpenSettings,
         )
-        Tabs(tab = tab, onTabChange = onTabChange, queueSize = queue.size)
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            TopBar(
+                browse = browse,
+                onQueryChange = onQueryChange,
+                onSearch = onSearch,
+                onOpenFiles = onOpenFiles,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
-                DesktopTab.Search ->
-                    BrowseContent(
-                        browse = browse,
-                        nowPlayingId = state?.track?.id,
-                        onPlayResult = onPlayResult,
-                        onRetry = onSearch,
-                    )
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    DesktopTab.Search ->
+                        BrowseContent(
+                            browse = browse,
+                            nowPlayingId = state?.track?.id,
+                            onPlayResult = onPlayResult,
+                            onRetry = onSearch,
+                            compactRows = compactRows,
+                        )
 
-                DesktopTab.Queue ->
-                    QueueContent(
-                        queue = queue,
-                        currentIndex = state?.index ?: -1,
-                        nowPlayingId = state?.track?.id,
-                        onPlayQueueItem = onPlayQueueItem,
-                    )
+                    DesktopTab.Library ->
+                        LibraryContent(
+                            library = library,
+                            onOpenAccount = onOpenAccount,
+                            onRefresh = onRefreshLibrary,
+                            onPlayPlaylist = onPlayPlaylist,
+                        )
+
+                    DesktopTab.Queue ->
+                        QueueContent(
+                            queue = queue,
+                            currentIndex = state?.index ?: -1,
+                            nowPlayingId = state?.track?.id,
+                            onPlayQueueItem = onPlayQueueItem,
+                            compactRows = compactRows,
+                        )
+                }
             }
-        }
 
-        NowPlayingBar(
-            state = state,
-            durationMs = durationMs,
-            resolveError = resolveError,
-            volume = volume,
-            onVolumeChange = onVolumeChange,
-            onSeek = onSeek,
-            onPrevious = onPrevious,
-            onNext = onNext,
-            onPlayPause = onPlayPause,
+            NowPlayingBar(
+                state = state,
+                durationMs = durationMs,
+                resolveError = resolveError,
+                volume = volume,
+                onVolumeChange = onVolumeChange,
+                onSeek = onSeek,
+                onPrevious = onPrevious,
+                onNext = onNext,
+                onPlayPause = onPlayPause,
+            )
+        }
+    }
+}
+
+/**
+ * The rail the phone draws as its bottom bar: Search, Library, Queue, with the account and
+ * settings at the bottom where a desktop user looks for them.
+ */
+@Composable
+private fun ArchiveNavigationRail(
+    tab: DesktopTab,
+    onTabChange: (DesktopTab) -> Unit,
+    queueSize: Int,
+    accountName: String?,
+    onOpenAccount: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    NavigationRail(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxHeight(),
+    ) {
+        Spacer(Modifier.height(12.dp))
+        NavigationRailItem(
+            selected = tab == DesktopTab.Search,
+            onClick = { onTabChange(DesktopTab.Search) },
+            icon = { Icon(Icons.Rounded.Search, contentDescription = "Search") },
+            label = { Text("Search") },
         )
+        NavigationRailItem(
+            selected = tab == DesktopTab.Library,
+            onClick = { onTabChange(DesktopTab.Library) },
+            icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = "Library") },
+            label = { Text("Library") },
+        )
+        NavigationRailItem(
+            selected = tab == DesktopTab.Queue,
+            onClick = { onTabChange(DesktopTab.Queue) },
+            icon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Queue") },
+            label = { Text(if (queueSize > 0) "Queue ($queueSize)" else "Queue") },
+        )
+        Spacer(Modifier.weight(1f))
+        NavigationRailItem(
+            selected = false,
+            onClick = onOpenAccount,
+            icon = {
+                Icon(
+                    Icons.Rounded.AccountCircle,
+                    contentDescription = if (accountName != null) "Account" else "Sign in",
+                )
+            },
+            label = { Text(if (accountName != null) "Account" else "Sign in") },
+        )
+        NavigationRailItem(
+            selected = false,
+            onClick = onOpenSettings,
+            icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
+            label = { Text("Settings") },
+        )
+        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -171,34 +280,12 @@ private fun TopBar(
 }
 
 @Composable
-private fun Tabs(
-    tab: DesktopTab,
-    onTabChange: (DesktopTab) -> Unit,
-    queueSize: Int,
-) {
-    TabRow(
-        selectedTabIndex = tab.ordinal,
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        Tab(
-            selected = tab == DesktopTab.Search,
-            onClick = { onTabChange(DesktopTab.Search) },
-            text = { Text("Search") },
-        )
-        Tab(
-            selected = tab == DesktopTab.Queue,
-            onClick = { onTabChange(DesktopTab.Queue) },
-            text = { Text(if (queueSize > 0) "Queue ($queueSize)" else "Queue") },
-        )
-    }
-}
-
-@Composable
 private fun BrowseContent(
     browse: BrowseUiState,
     nowPlayingId: String?,
     onPlayResult: (Int) -> Unit,
     onRetry: () -> Unit,
+    compactRows: Boolean,
 ) {
     when {
         browse.searching && browse.results.isEmpty() -> CenteredMessage {
@@ -238,6 +325,7 @@ private fun BrowseContent(
                 tracks = browse.results,
                 onPlay = onPlayResult,
                 nowPlayingId = nowPlayingId,
+                compact = compactRows,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }
@@ -279,12 +367,163 @@ private fun BrowseContent(
     }
 }
 
+/**
+ * The account's playlists. Signed out, this is the place to say so and offer the account screen:
+ * an empty library with no explanation reads as a sync bug.
+ */
+@Composable
+private fun LibraryContent(
+    library: LibraryState,
+    onOpenAccount: () -> Unit,
+    onRefresh: () -> Unit,
+    onPlayPlaylist: (PlaylistSummary) -> Unit,
+) {
+    when {
+        library.needsCookie -> CenteredMessage {
+            Icon(
+                imageVector = Icons.Rounded.LibraryMusic,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("Playlists need the web session", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                text = "You are signed in for playback. YouTube Music serves its playlists only to the music.youtube.com session, so paste its cookie in Account once to bring them over.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 460.dp),
+            )
+            Spacer(Modifier.height(16.dp))
+            TextButton(onClick = onOpenAccount) { Text("Open account") }
+        }
+
+        library.signedOut -> CenteredMessage {
+            Icon(
+                imageVector = Icons.Rounded.LibraryMusic,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("Sign in to see your playlists", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                text = "Playlists live on your YouTube Music account. Sign in with the same account the phone uses and they appear here.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 440.dp),
+            )
+            Spacer(Modifier.height(16.dp))
+            TextButton(onClick = onOpenAccount) { Text("Open account") }
+        }
+
+        library.loading && library.playlists.isEmpty() -> CenteredMessage {
+            CircularProgressIndicator()
+            Spacer(Modifier.height(16.dp))
+            Text("Loading playlists…", style = MaterialTheme.typography.bodyMedium)
+        }
+
+        library.error != null -> CenteredMessage {
+            Text("Could not load playlists", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = library.error,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onRefresh) { Text("Try again") }
+        }
+
+        library.playlists.isEmpty() -> CenteredMessage {
+            Icon(
+                imageVector = Icons.Rounded.LibraryMusic,
+                contentDescription = null,
+                modifier = Modifier.size(40.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("No playlists yet", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Playlists you create or save on YouTube Music show up here.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onRefresh) { Text("Refresh") }
+        }
+
+        else -> Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = playlistCountLabel(library.playlists.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRefresh) { Text("Refresh") }
+            }
+            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                items(library.playlists, key = { it.id }) { playlist ->
+                    PlaylistRow(
+                        playlist = playlist,
+                        onClick = { onPlayPlaylist(playlist) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRow(
+    playlist: PlaylistSummary,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TrackArtwork(url = playlist.thumbnail, size = 48.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = playlist.title,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val subtitle = listOfNotNull(playlist.author, playlist.songCountText).joinToString(" · ")
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun QueueContent(
     queue: List<TrackRef>,
     currentIndex: Int,
     nowPlayingId: String?,
     onPlayQueueItem: (Int) -> Unit,
+    compactRows: Boolean,
 ) {
     if (queue.isEmpty()) {
         CenteredMessage {
@@ -318,6 +557,7 @@ private fun QueueContent(
             tracks = queue,
             onPlay = onPlayQueueItem,
             nowPlayingId = nowPlayingId,
+            compact = compactRows,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
     }
@@ -492,6 +732,9 @@ internal fun volumeIcon(volume: Int): androidx.compose.ui.graphics.vector.ImageV
  * kind of detail that makes an app read as unfinished.
  */
 internal fun songCountLabel(count: Int): String = if (count == 1) "1 song" else "$count songs"
+
+/** Same rule for playlists. */
+internal fun playlistCountLabel(count: Int): String = if (count == 1) "1 playlist" else "$count playlists"
 
 internal fun filesToTracks(files: List<File>): List<TrackRef> =
     files.map { file ->

@@ -1,67 +1,68 @@
-# ArchiveTune Desktop Release Notes v15.0.0
+# ArchiveTune Desktop Release Notes v16.1.0
 
 ## What's New
 
-### Core Features
-- **Search YouTube Music** — type a query, get songs only, click to queue them all together
-- **Now Playing Bar** — pinned at the bottom with title/artist/position/skip controls
-- **Queue View** — second tab shows all queued tracks with current-track indicator
-- **Cover Artwork** — thumbnails loaded via Coil 3 with graceful fallback glyphs
+### Appearance — parity with the phone
+- **Navigation rail** — Search, Library, Queue, plus Account and Settings at the bottom
+- **Theme mode** — System, Light, Dark
+- **Palette presets** — ArchiveTune (#ED5564), Ocean, Forest, Amber, Violet, Rose, all generated
+  with the same Material 3 `TonalSpot` scheme the phone uses
+- **Compact rows** — fits more songs per screen
+- **Settings dialog** — Account, Theme, Color palette, Lists
 
-### Controls
-- **Volume Slider** — mute toggle, level remembered when audio output missing
-- **Tray Icon** — minimize hides window to system tray, menu for Show/Play/Pause/Skip/Quit
+### Google account and playlists
+- **Sign in with Google** — the browser flow opens music.youtube.com; the session cookie is pasted
+  once to complete it. This is exactly the credential the phone's WebView login creates, and it is
+  the only one YouTube Music accepts for the library.
+- **Library tab** — the account's playlists with artwork and song counts; click to queue
+- **Device-code sign-in** — available as a playback-only alternative, labelled as such
+- **Sign out** — best-effort grant revocation and local session removal
 
-### Packaging
-- **Bundled VLC** — libvlc and plugins included in the app image; plays without requiring separate install
-- **MSI Installer** — self-updating with version 15.0.0 from phone build
-- **Icon Embedded** — Windows taskbar icon matches Android launcher (white disc, navy mark)
+### Sync
+- **Playlists** belong to the Google account: the same account on phone and desktop shows the same
+  lists, with no upload step
+- **Volume, tab, theme, palette and row density** persist per computer in
+  `%APPDATA%\ArchiveTune\settings.json`
+- **Session** persists in `%APPDATA%\ArchiveTune\session.json`; nothing is sent anywhere else
 
-### Technical
-- **Mirrored UI** — same Compose codebase as Android, different artifacts for each platform
-- **Shared Data Layer** — `:core` module with InnerTube client used by both mobile and desktop
-- **Theme** — ED5564 seed-derived palette generated on both platforms
+### Carried over from 16.0.0
+- Bundled libvlc + plugins (no separate VLC install)
+- Tray icon with Show / Play-Pause / Next / Previous / Quit
+- Queue tab, now-playing bar, seek, volume
+- Coil 3 artwork with fallback glyphs
 
 ## System Requirements
-
 - Windows 10/11 x64
-- 2 GHz dual-core CPU, 4 GB RAM (tested with 8 GB)
-- 200 MB free disk space (total app image ~185 MB including bundled libvlc)
+- 2 GHz dual-core CPU, 4 GB RAM recommended
+- ~200 MB free disk space
 
 ## Installation
-
-Run the MSI installer. ArchiveTune integrates into Windows Start Menu and System Tray. An in-app tray menu provides:
-- **Show** — restore window from hidden state
-- **Play/Pause** — toggle playback
-- **Next/Previous** — skip tracks
-- **Quit** — exit application
+Run `ArchiveTune-16.1.0.msi`. The upgrade UUID is unchanged, so it replaces 16.0.0 in place and
+keeps the Start Menu entry.
 
 ## Getting Started
-
 1. Launch ArchiveTune
-2. Use the search bar to find songs (press Enter or click search icon)
-3. Click a song to add it to the queue
-4. The now-playing bar shows current track with progress slider
-5. Adjust volume with speaker icon toggle or slider
+2. Search for a song, or open the Library tab and sign in
+3. Click a result to build the queue; the bottom bar controls playback
+4. Open Settings (rail, bottom) to change theme, palette or row density
 
 ## Troubleshooting
+### The cookie is rejected
+Sign in at music.youtube.com in the same browser, then copy the full `cookie` request header —
+including `SID`, `HSID`, `SSID`, `APISID` and `SAPISID`. Cookies copied from another Google site
+will not work.
 
-### No audio output detected
-The app will ask you to install VLC from videolan.org. After installing, restart ArchiveTune.
+### Playlists are empty after signing in with a device code
+That path signs in playback only. Paste the web session cookie as well; the Library tab explains
+this state directly.
 
-### Updates won't apply
-If upgrading doesn't replace the old version cleanly, uninstall via Settings > Apps then reinstall. The upgrade UUID prevents Windows from creating duplicate installations.
+### No audio output
+The bundled build should not need VLC. If the window reports libvlc missing, reinstall from the MSI.
 
-### Search returns no results
-YouTube API requires a token. First searches take ~35 seconds due to visitor-data handshake; subsequent searches are cached for ~80 seconds.
+## Technical
+- Compose Multiplatform desktop UI, shared `:core` InnerTube client with the phone
+- `WEB_REMIX` browse with cookie + SAPISIDHASH and the account's channel `datasyncId`
+- 168 JVM tests (104 desktop, 64 device-sync); 3 network-gated tests skipped by default
 
 ## License
-
-ArchiveTune — GPL-3.0 (see LICENSE). Portions © vossgraves. Portions © Rukamori.
-
-## Credits
-
-- Design: Material 3 Expressive
-- Player: VLCJ 4.12.1
-- Image Loading: Coil 3
-- Theme Generation: material-kolor
+ArchiveTune — GPL-3.0. Portions © vossgraves, © Rukamori.

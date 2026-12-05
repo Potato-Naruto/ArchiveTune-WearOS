@@ -44,8 +44,9 @@ fun TrackList(
     onPlay: (Int) -> Unit,
     modifier: Modifier = Modifier,
     nowPlayingId: String? = null,
+    compact: Boolean = false,
 ) {
-    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp)) {
         itemsIndexed(tracks) { index, track ->
             val isCurrent = nowPlayingId != null && track.id == nowPlayingId
             Row(
@@ -53,12 +54,12 @@ fun TrackList(
                     Modifier
                         .fillMaxWidth()
                         .clickable { onPlay(index) }
-                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                        .padding(horizontal = 24.dp, vertical = if (compact) 4.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // The marker replaces the row's left padding with an icon of the same width, so
                 // titles do not jump sideways when playback moves to another track.
-                TrackArtwork(url = track.thumbnail, size = 40.dp)
+                TrackArtwork(url = track.thumbnail, size = if (compact) 28.dp else 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Box(modifier = Modifier.width(24.dp)) {
                     if (isCurrent) {

@@ -10,6 +10,8 @@ plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.compose.compiler)
+    // The account store persists the signed-in session and UI settings as JSON on disk.
+    alias(libs.plugins.kotlin.serialization)
 }
 
 /**
@@ -58,6 +60,7 @@ dependencies {
     implementation(libs.coil)
     implementation(libs.coil.network.okhttp)
     implementation(libs.coroutines.core)
+    implementation(libs.kotlinx.serialization.json)
     implementation(project(":devicesync"))
     // :core is a plain kotlin("jvm") module, so everything in it is JVM-usable by construction:
     // it cannot reference android.* at all. That is where YouTube.player() and the n-param/PO-token

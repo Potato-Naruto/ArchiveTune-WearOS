@@ -86,7 +86,7 @@ msiexec /i ArchiveTune.exe /quiet /qn REBOOT=*/SURFACEINSTALL=YES
 **Build Type**: Desktop Windows  
 **Release Date**: December 2026  
 **Package Size**: ~185 MB (includes bundled libvlc)  
-**Architecture**: x86 Win32  
+**Architecture**: x64 (Windows 10/11)  
 
 This release is one full major version ahead to enable cross-platform version tracking and synchronized updates with the mobile app.
 
@@ -116,7 +116,7 @@ See LICENSE file for full terms.
 
 Get ArchiveTune v16.0.0 from:
 
-- Official Releases: https://github.com/Potato-Naruto/ArchiveTuke/releases/latest
+- Official Releases: https://github.com/Potato-Naruto/ArchiveTune-WearOS/releases/latest
 - Direct download link included with release artifact upload
 
 ---

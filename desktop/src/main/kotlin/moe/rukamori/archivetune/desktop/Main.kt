@@ -8,8 +8,10 @@
 
 package moe.rukamori.archivetune.desktop
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,6 +20,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.unit.DpSize
@@ -31,20 +34,29 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import moe.rukamori.archivetune.desktop.account.AccountController
+import moe.rukamori.archivetune.desktop.account.DesktopAccountStore
+import moe.rukamori.archivetune.desktop.account.LibraryRepository
 import moe.rukamori.archivetune.desktop.browse.BrowseController
 import moe.rukamori.archivetune.desktop.browse.SearchRepository
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
 import moe.rukamori.archivetune.desktop.stream.InnerTubeStreamResolver
+import moe.rukamori.archivetune.desktop.ui.AccountPane
 import moe.rukamori.archivetune.desktop.ui.ArchiveTuneTheme
 import moe.rukamori.archivetune.desktop.ui.CloseAction
 import moe.rukamori.archivetune.desktop.ui.DesktopApp
 import moe.rukamori.archivetune.desktop.ui.DesktopTab
 import moe.rukamori.archivetune.desktop.ui.MissingVlc
+import moe.rukamori.archivetune.desktop.ui.SettingsDialog
+import moe.rukamori.archivetune.desktop.ui.ThemeMode
 import moe.rukamori.archivetune.desktop.ui.TrayIconPainter
+import moe.rukamori.archivetune.desktop.ui.accountDisplayName
 import moe.rukamori.archivetune.desktop.ui.chooseAudioFiles
 import moe.rukamori.archivetune.desktop.ui.closeAction
 import moe.rukamori.archivetune.desktop.ui.filesToTracks
 import moe.rukamori.archivetune.desktop.ui.playPauseLabel
+import moe.rukamori.archivetune.desktop.ui.settingsSeed
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import java.awt.Dimension
@@ -77,6 +89,28 @@ fun main() {
         val queue = remember { mutableStateOf<List<TrackRef>>(emptyList()) }
         val tab = remember { mutableStateOf(DesktopTab.Search) }
         val volume = remember { mutableIntStateOf(80) }
+        val showAccount = remember { mutableStateOf(false) }
+        val showSettings = remember { mutableStateOf(false) }
+
+        val scope = rememberCoroutineScope()
+        val store = remember { DesktopAccountStore() }
+        val libraryRepository = remember { LibraryRepository() }
+        // The saved volume is applied when the engine exists; reading it here keeps the slider at
+        // the user's last level rather than at the engine's default for one frame.
+        val accountController =
+            remember {
+                AccountController(store = store, scope = scope, library = libraryRepository).also { controller ->
+                    volume.intValue = controller.settings.volume
+                    tab.value = DesktopTab.fromStorage(controller.settings.tab)
+                    controller.restore()
+                }
+            }
+
+        // The playlists a signed-in account owns are fetched once at restore; the Library tab's
+        // Refresh button calls the same entry point.
+        val persistSettings: (moe.rukamori.archivetune.desktop.account.DesktopSettings) -> Unit = { settings ->
+            accountController.updateSettings(settings.copy(tab = tab.value.name, volume = volume.intValue))
+        }
 
         // One entry point for "play this list from here", so the queue the UI shows can never
         // disagree with the queue the engine walks.
@@ -90,7 +124,6 @@ fun main() {
         val windowRef = remember { mutableStateOf<ComposeWindow?>(null) }
         // Search lives at application scope for the same reason playback state does: the window
         // can be hidden to the tray and shown again, and the results should still be there.
-        val scope = rememberCoroutineScope()
         val browse = remember { BrowseController(SearchRepository(), scope) }
         val traySupported =
             remember {
@@ -101,9 +134,9 @@ fun main() {
 
         if (control != null) {
             LaunchedEffect(control) {
-                // The engine is the source of truth for volume at startup; after that the slider
-                // is, because nothing else changes it.
-                volume.intValue = control.volume()
+                // The engine opens at its own default, which is not the saved level; apply the
+                // restored setting once, after which the slider is the only thing that moves it.
+                control.setVolume(volume.intValue)
             }
             LaunchedEffect(control) {
                 while (true) {
@@ -156,40 +189,86 @@ fun main() {
                 }
             }
 
-            ArchiveTuneTheme {
+            ArchiveTuneTheme(
+                mode = ThemeMode.fromStorage(accountController.settings.darkTheme),
+                seed = settingsSeed(accountController.settings.seedColor),
+            ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     if (control != null) {
-                        DesktopApp(
-                            state = state.value,
-                            durationMs = duration.longValue,
-                            onOpenFiles = {
-                                val files = chooseAudioFiles()
-                                if (files.isNotEmpty()) playQueue(filesToTracks(files), 0)
-                            },
-                            onSeek = control::seekTo,
-                            onPrevious = control::skipPrevious,
-                            onNext = control::skipNext,
-                            onPlayPause = {
-                                if (state.value?.playing == true) control.pause() else control.resume()
-                            },
-                            resolveError = control.lastResolveError,
-                            browse = browse.state,
-                            onQueryChange = browse::onQueryChange,
-                            onSearch = browse::search,
-                            onPlayResult = { index -> playQueue(browse.state.results, index) },
-                            tab = tab.value,
-                            onTabChange = { tab.value = it },
-                            queue = queue.value,
-                            onPlayQueueItem = { index -> playQueue(queue.value, index) },
-                            volume = volume.intValue,
-                            onVolumeChange = {
-                                volume.intValue = it
-                                control.setVolume(it)
-                            },
-                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (showAccount.value) {
+                                AccountPane(
+                                    controller = accountController,
+                                    onBack = { showAccount.value = false },
+                                )
+                            } else {
+                                DesktopApp(
+                                    state = state.value,
+                                    durationMs = duration.longValue,
+                                    onOpenFiles = {
+                                        val files = chooseAudioFiles()
+                                        if (files.isNotEmpty()) playQueue(filesToTracks(files), 0)
+                                    },
+                                    onSeek = control::seekTo,
+                                    onPrevious = control::skipPrevious,
+                                    onNext = control::skipNext,
+                                    onPlayPause = {
+                                        if (state.value?.playing == true) control.pause() else control.resume()
+                                    },
+                                    resolveError = control.lastResolveError,
+                                    browse = browse.state,
+                                    onQueryChange = browse::onQueryChange,
+                                    onSearch = browse::search,
+                                    onPlayResult = { index -> playQueue(browse.state.results, index) },
+                                    tab = tab.value,
+                                    onTabChange = { next ->
+                                        tab.value = next
+                                        persistSettings(accountController.settings)
+                                    },
+                                    queue = queue.value,
+                                    onPlayQueueItem = { index -> playQueue(queue.value, index) },
+                                    volume = volume.intValue,
+                                    onVolumeChange = {
+                                        volume.intValue = it
+                                        control.setVolume(it)
+                                        persistSettings(accountController.settings)
+                                    },
+                                    library = accountController.libraryState,
+                                    accountName = accountDisplayName(accountController.account),
+                                    onOpenAccount = { showAccount.value = true },
+                                    onOpenSettings = { showSettings.value = true },
+                                    onRefreshLibrary = accountController::refreshLibrary,
+                                    onPlayPlaylist = { playlist ->
+                                        scope.launch {
+                                            libraryRepository.songs(playlist.id).onSuccess { songs ->
+                                                if (songs.isNotEmpty()) playQueue(songs, 0)
+                                            }
+                                        }
+                                    },
+                                    compactRows = accountController.settings.compactRows,
+                                )
+                            }
+                        }
                     } else {
                         MissingVlc(opened.exceptionOrNull()?.message ?: "VLC could not be started.")
                     }
+                }
+
+                // Inside the theme: an AlertDialog composed next to it would use Compose's default
+                // scheme and appear in the wrong colours.
+                if (showSettings.value) {
+                    SettingsDialog(
+                        settings = accountController.settings,
+                        accountName = accountDisplayName(accountController.account),
+                        onSettingsChange = { settings ->
+                            accountController.updateSettings(settings.copy(tab = tab.value.name, volume = volume.intValue))
+                        },
+                        onOpenAccount = {
+                            showSettings.value = false
+                            showAccount.value = true
+                        },
+                        onDismiss = { showSettings.value = false },
+                    )
                 }
             }
         }
