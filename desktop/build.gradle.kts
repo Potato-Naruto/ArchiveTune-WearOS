@@ -95,6 +95,10 @@ val appResourcesRoot = layout.buildDirectory.dir("app-resources")
  * Stages the libvlc runtime into app resources, which jpackage places at
  * `<image>/app/resources` — the location `BundledVlc` looks in.
  *
+ * `prepareAppResources` only copies the `common` and per-platform subdirectories of
+ * `appResourcesRootDir`, so the runtime belongs under `common/vlc`; a bare `vlc` beside them is
+ * silently dropped.
+ *
  * libvlc is LGPL-2.1, so the licence files travel with the binaries; the plugin directory is
  * included in full because guessing which demuxers a music app needs produced silent playback
  * in practice, and 120 MB of plugins is cheaper than a bug that looks like a broken stream.
@@ -135,7 +139,7 @@ val stageVlcRuntime by
             include("COPYING.LIB")
             include("AUTHORS")
         }
-        into(appResourcesRoot.map { it.dir("vlc") })
+        into(appResourcesRoot.map { it.dir("common").dir("vlc") })
     }
 
 // Ordered before the resources are assembled for the image, not merely before packaging starts:
@@ -145,9 +149,14 @@ tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(st
 compose.desktop {
     application {
         mainClass = "moe.rukamori.archivetune.desktop.MainKt"
-        
 
         nativeDistributions {
+            // Without this, `prepareAppResources` has no source and the staged VLC runtime is
+            // never copied into `<image>/app/resources`: the MSI then silently ships without
+            // libvlc while `-Parchivetune.requireVlc=true` still passes, because that check runs
+            // in the staging task. `BundledVlc` looks for `app/resources/vlc`, so this is what
+            // makes the installer self-contained.
+            appResourcesRootDir.set(appResourcesRoot)
             targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
             // jlink trims the runtime to the JDK modules named here plus what the plugin detects.
             // `jdk.crypto.ec` is not optional: without it an HTTPS handshake from a packaged image
