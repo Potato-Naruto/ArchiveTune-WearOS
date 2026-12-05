@@ -34,10 +34,10 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.desktop.account.AccountController
 import moe.rukamori.archivetune.desktop.account.DesktopAccountStore
 import moe.rukamori.archivetune.desktop.account.LibraryRepository
+import moe.rukamori.archivetune.desktop.account.PlaylistDetailController
 import moe.rukamori.archivetune.desktop.browse.BrowseController
 import moe.rukamori.archivetune.desktop.browse.SearchRepository
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
@@ -95,6 +95,13 @@ fun main() {
         val scope = rememberCoroutineScope()
         val store = remember { DesktopAccountStore() }
         val libraryRepository = remember { LibraryRepository() }
+        val playlistDetail =
+            remember {
+                PlaylistDetailController(
+                    loadSongs = { playlistId -> libraryRepository.songs(playlistId) },
+                    scope = scope,
+                )
+            }
         // The saved volume is applied when the engine exists; reading it here keeps the slider at
         // the user's last level rather than at the engine's default for one frame.
         val accountController =
@@ -119,6 +126,17 @@ fun main() {
             if (player != null && tracks.isNotEmpty()) {
                 queue.value = tracks
                 player.playQueue(tracks = tracks, index = index, positionMs = 0L, title = null)
+            }
+        }
+
+        // "Add to queue" is local and non-interrupting: append in the engine, then mirror its queue.
+        // When nothing is playing the engine starts the first appended track, so the UI replaces its
+        // queue instead of appending to an empty one.
+        val enqueueTracks: (List<TrackRef>) -> Unit = { tracks ->
+            val player = control
+            if (player != null && tracks.isNotEmpty()) {
+                val started = player.appendToQueue(tracks)
+                queue.value = if (started) tracks else queue.value + tracks
             }
         }
         val windowRef = remember { mutableStateOf<ComposeWindow?>(null) }
@@ -235,15 +253,20 @@ fun main() {
                                     },
                                     library = accountController.libraryState,
                                     accountName = accountDisplayName(accountController.account),
-                                    onOpenAccount = { showAccount.value = true },
+                                    onOpenAccount = {
+                                        playlistDetail.close()
+                                        showAccount.value = true
+                                    },
                                     onOpenSettings = { showSettings.value = true },
                                     onRefreshLibrary = accountController::refreshLibrary,
-                                    onPlayPlaylist = { playlist ->
-                                        scope.launch {
-                                            libraryRepository.songs(playlist.id).onSuccess { songs ->
-                                                if (songs.isNotEmpty()) playQueue(songs, 0)
-                                            }
-                                        }
+                                    playlistDetail = playlistDetail.state,
+                                    onOpenPlaylist = playlistDetail::open,
+                                    onClosePlaylist = playlistDetail::close,
+                                    onRetryPlaylist = playlistDetail::retry,
+                                    onPlayAllPlaylist = { detail -> playQueue(detail.tracks, 0) },
+                                    onEnqueuePlaylist = { detail -> enqueueTracks(detail.tracks) },
+                                    onPlayPlaylistTrack = { index ->
+                                        playlistDetail.state?.let { detail -> playQueue(detail.tracks, index) }
                                     },
                                     compactRows = accountController.settings.compactRows,
                                 )

@@ -25,13 +25,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Settings
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +53,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import moe.rukamori.archivetune.desktop.account.AccountState
 import moe.rukamori.archivetune.desktop.account.LibraryState
+import moe.rukamori.archivetune.desktop.account.PlaylistDetailState
 import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
 import moe.rukamori.archivetune.devicesync.session.DeviceState
@@ -121,7 +127,13 @@ fun DesktopApp(
     onOpenAccount: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onRefreshLibrary: () -> Unit = {},
-    onPlayPlaylist: (PlaylistSummary) -> Unit = {},
+    playlistDetail: PlaylistDetailState? = null,
+    onOpenPlaylist: (PlaylistSummary) -> Unit = {},
+    onClosePlaylist: () -> Unit = {},
+    onRetryPlaylist: () -> Unit = {},
+    onPlayAllPlaylist: (PlaylistDetailState) -> Unit = {},
+    onEnqueuePlaylist: (PlaylistDetailState) -> Unit = {},
+    onPlayPlaylistTrack: (Int) -> Unit = {},
     compactRows: Boolean = false,
 ) {
     Row(modifier = Modifier.fillMaxSize()) {
@@ -157,9 +169,17 @@ fun DesktopApp(
                     DesktopTab.Library ->
                         LibraryContent(
                             library = library,
+                            detail = playlistDetail,
+                            nowPlayingId = state?.track?.id,
+                            compactRows = compactRows,
                             onOpenAccount = onOpenAccount,
                             onRefresh = onRefreshLibrary,
-                            onPlayPlaylist = onPlayPlaylist,
+                            onOpenPlaylist = onOpenPlaylist,
+                            onClosePlaylist = onClosePlaylist,
+                            onRetryPlaylist = onRetryPlaylist,
+                            onPlayAllPlaylist = onPlayAllPlaylist,
+                            onEnqueuePlaylist = onEnqueuePlaylist,
+                            onPlayPlaylistTrack = onPlayPlaylistTrack,
                         )
 
                     DesktopTab.Queue ->
@@ -374,11 +394,31 @@ private fun BrowseContent(
 @Composable
 private fun LibraryContent(
     library: LibraryState,
+    detail: PlaylistDetailState?,
+    nowPlayingId: String?,
+    compactRows: Boolean,
     onOpenAccount: () -> Unit,
     onRefresh: () -> Unit,
-    onPlayPlaylist: (PlaylistSummary) -> Unit,
+    onOpenPlaylist: (PlaylistSummary) -> Unit,
+    onClosePlaylist: () -> Unit,
+    onRetryPlaylist: () -> Unit,
+    onPlayAllPlaylist: (PlaylistDetailState) -> Unit,
+    onEnqueuePlaylist: (PlaylistDetailState) -> Unit,
+    onPlayPlaylistTrack: (Int) -> Unit,
 ) {
     when {
+        detail != null ->
+            PlaylistDetailContent(
+                detail = detail,
+                nowPlayingId = nowPlayingId,
+                compactRows = compactRows,
+                onBack = onClosePlaylist,
+                onRetry = onRetryPlaylist,
+                onPlayAll = onPlayAllPlaylist,
+                onEnqueue = onEnqueuePlaylist,
+                onPlayTrack = onPlayPlaylistTrack,
+            )
+
         library.needsCookie -> CenteredMessage {
             Icon(
                 imageVector = Icons.Rounded.LibraryMusic,
@@ -473,7 +513,7 @@ private fun LibraryContent(
                 items(library.playlists, key = { it.id }) { playlist ->
                     PlaylistRow(
                         playlist = playlist,
-                        onClick = { onPlayPlaylist(playlist) },
+                        onOpen = { onOpenPlaylist(playlist) },
                     )
                 }
             }
@@ -484,13 +524,13 @@ private fun LibraryContent(
 @Composable
 private fun PlaylistRow(
     playlist: PlaylistSummary,
-    onClick: () -> Unit,
+    onOpen: () -> Unit,
 ) {
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .clickable(onClick = onOpen)
                 .padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -513,6 +553,148 @@ private fun PlaylistRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * One playlist, in place, without touching the queue.
+ *
+ * The header's buttons are the only things that change playback, and they do so explicitly: a
+ * click on the row used to queue the whole playlist, which made browsing destructive. Loading
+ * every page is a deliberate wait, so the loading copy says so instead of looking stuck.
+ */
+@Composable
+private fun PlaylistDetailContent(
+    detail: PlaylistDetailState,
+    nowPlayingId: String?,
+    compactRows: Boolean,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onPlayAll: (PlaylistDetailState) -> Unit,
+    onEnqueue: (PlaylistDetailState) -> Unit,
+    onPlayTrack: (Int) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, end = 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back to playlists",
+                )
+            }
+            Text("Playlist", style = MaterialTheme.typography.labelLarge)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
+            TrackArtwork(url = detail.playlist.thumbnail, size = 112.dp)
+            Spacer(Modifier.width(20.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = detail.playlist.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle =
+                    listOfNotNull(
+                        detail.playlist.author,
+                        detail.playlist.songCountText
+                            ?: detail.tracks.takeIf { it.isNotEmpty() }?.let { songCountLabel(it.size) },
+                    ).joinToString(" · ")
+                if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = { onPlayAll(detail) },
+                        enabled = detail.tracks.isNotEmpty() && !detail.loading,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play all")
+                    }
+                    OutlinedButton(
+                        onClick = { onEnqueue(detail) },
+                        enabled = detail.tracks.isNotEmpty() && !detail.loading,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlaylistAdd,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add to queue")
+                    }
+                }
+            }
+        }
+
+        when {
+            detail.loading ->
+                CenteredMessage {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(16.dp))
+                    Text("Loading playlist…", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Long playlists can take a moment while every song is fetched.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+            detail.error != null ->
+                CenteredMessage {
+                    Text("Could not load this playlist", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = detail.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = onRetry) { Text("Try again") }
+                }
+
+            detail.tracks.isEmpty() ->
+                CenteredMessage {
+                    Text(
+                        text = "This playlist has no playable songs.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+            else ->
+                TrackList(
+                    tracks = detail.tracks,
+                    onPlay = onPlayTrack,
+                    nowPlayingId = nowPlayingId,
+                    compact = compactRows,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
         }
     }
 }

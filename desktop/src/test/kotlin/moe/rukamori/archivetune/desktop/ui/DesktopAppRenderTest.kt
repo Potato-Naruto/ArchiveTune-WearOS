@@ -12,6 +12,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
+import moe.rukamori.archivetune.desktop.account.PlaylistDetailState
+import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
@@ -167,6 +169,50 @@ class DesktopAppRenderTest {
     }
 
     @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders a playlist detail with many songs`() {
+        val detail =
+            PlaylistDetailState(
+                playlist =
+                    PlaylistSummary(
+                        id = "p1",
+                        title = "A Very Long Playlist Title That Should Ellipsize",
+                        author = "An Artist",
+                        thumbnail = null,
+                        songCountText = "2,500 songs",
+                    ),
+                loading = false,
+                tracks =
+                    (1..80).map {
+                        TrackRef(
+                            id = "video-$it",
+                            title = "Playlist song number $it",
+                            artist = "An artist with a name",
+                            durationMs = 180_000L,
+                        )
+                    },
+            )
+        val png = renderToFile(900, 600, playing = false, name = "playlist-detail", tab = DesktopTab.Library, playlistDetail = detail)
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders a two-thousand-track queue`() {
+        val queue =
+            (1..2_000).map {
+                TrackRef(
+                    id = "video-$it",
+                    title = "Queued song number $it",
+                    artist = "An artist",
+                    durationMs = 180_000L,
+                )
+            }
+        val png = renderToFile(900, 600, playing = true, name = "queue-2000", tab = DesktopTab.Queue, queue = queue)
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
     private fun renderToFile(
         width: Int,
         height: Int,
@@ -176,6 +222,7 @@ class DesktopAppRenderTest {
         browse: BrowseUiState = BrowseUiState(),
         tab: DesktopTab = DesktopTab.Search,
         queue: List<TrackRef> = emptyList(),
+        playlistDetail: PlaylistDetailState? = null,
     ): File {
         val state =
             DeviceState(
@@ -207,6 +254,7 @@ class DesktopAppRenderTest {
                             browse = browse,
                             tab = tab,
                             queue = queue,
+                            playlistDetail = playlistDetail,
                         )
                     }
                 }
