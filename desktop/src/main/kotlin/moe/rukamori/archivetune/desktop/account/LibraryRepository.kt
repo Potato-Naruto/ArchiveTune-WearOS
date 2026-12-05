@@ -11,8 +11,10 @@ package moe.rukamori.archivetune.desktop.account
 import kotlinx.coroutines.CancellationException
 import moe.rukamori.archivetune.desktop.browse.toTrackRef
 import moe.rukamori.archivetune.desktop.stream.ensureVisitorDataOnce
+import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.PlaylistItem
+import moe.rukamori.archivetune.innertube.utils.completedOrThrow
 
 /**
  * One playlist the signed-in account owns or has saved, as the library list needs it.
@@ -41,6 +43,7 @@ data class PlaylistSummary(
  */
 class LibraryRepository(
     private val fetch: suspend () -> Result<List<PlaylistSummary>> = { fetchPlaylists() },
+    private val fetchSongs: suspend (String) -> Result<List<TrackRef>> = { fetchPlaylistSongs(it) },
 ) {
     suspend fun playlists(): Result<List<PlaylistSummary>> =
         try {
@@ -51,13 +54,10 @@ class LibraryRepository(
             Result.failure(failure)
         }
 
-    /** Loads one playlist's songs, ready to become the queue. */
-    suspend fun songs(playlistId: String): Result<List<moe.rukamori.archivetune.devicesync.wire.TrackRef>> =
+    /** Loads every song of one playlist, ready to become the queue. */
+    suspend fun songs(playlistId: String): Result<List<TrackRef>> =
         try {
-            ensureVisitorDataOnce()
-            YouTube.playlist(playlistId).map { page ->
-                page.songs.map { it.toTrackRef() }
-            }
+            fetchSongs(playlistId)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (failure: Throwable) {
@@ -66,6 +66,14 @@ class LibraryRepository(
 
     companion object {
         private const val LIBRARY_PLAYLISTS_BROWSE_ID = "FEmusic_liked_playlists"
+
+        private suspend fun fetchPlaylistSongs(playlistId: String): Result<List<TrackRef>> {
+            // Playlist pages need the same visitor-data handshake every other browse does.
+            ensureVisitorDataOnce()
+            return YouTube.playlist(playlistId).completedOrThrow().map { page ->
+                page.songs.map { it.toTrackRef() }
+            }
+        }
 
         private suspend fun fetchPlaylists(): Result<List<PlaylistSummary>> {
             // Playlists need the same visitor-data handshake every other browse does.
