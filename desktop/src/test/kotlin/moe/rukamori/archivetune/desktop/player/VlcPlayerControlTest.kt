@@ -174,6 +174,33 @@ class VlcPlayerControlTest {
         assertNull("currentQueue must stay null until stream resolution exists", control.currentQueue())
     }
 
+    @Test
+    fun `appending to a playing queue keeps the current track and extends the queue`() {
+        val control = newControl()
+        control.playQueue(listOf(track(wavs[0])), index = 0, positionMs = 0L, title = null)
+        assertTrue("never started", waitUntil(10_000) { control.currentState()?.playing == true })
+        val before = control.currentState()!!
+
+        control.appendToQueue(listOf(track(wavs[1])))
+
+        val after = control.currentState()!!
+        assertEquals(2, after.queueLength)
+        assertEquals(before.index, after.index)
+        assertEquals(before.track!!.id, after.track!!.id)
+        assertTrue("appending stopped playback", after.playing)
+    }
+
+    @Test
+    fun `appending to an idle engine starts the first appended track`() {
+        val control = newControl()
+        val started = control.appendToQueue(listOf(track(wavs[0])))
+
+        assertTrue("an idle append must start playback", started)
+        assertTrue("never started", waitUntil(10_000) { control.currentState()?.playing == true })
+        assertEquals(1, control.currentState()!!.queueLength)
+        assertEquals(wavs[0].absolutePath, control.currentState()!!.track!!.id)
+    }
+
     private fun newControl(): VlcPlayerControl =
         openVlcPlayer().getOrThrow().also { control = it }
 

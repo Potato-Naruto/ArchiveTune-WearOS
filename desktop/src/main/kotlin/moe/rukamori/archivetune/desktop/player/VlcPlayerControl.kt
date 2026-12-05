@@ -88,6 +88,32 @@ class VlcPlayerControl(
         startPlayback(tracks[start], positionMs)
     }
 
+    /**
+     * Appends [tracks] without disturbing the current track, starting the first one when idle.
+     * Returns true when it started playback, which tells the caller to replace its mirrored queue
+     * rather than append to it.
+     *
+     * Deliberately not on [PlayerControl]: that interface is the remote-control contract, and a
+     * local "add to queue" action has no business changing the wire protocol.
+     */
+    fun appendToQueue(tracks: List<TrackRef>): Boolean {
+        if (tracks.isEmpty()) return false
+        val start =
+            synchronized(lock) {
+                if (queue.isEmpty()) {
+                    queue = tracks.toList()
+                    index = 0
+                    tracks.first()
+                } else {
+                    queue = queue + tracks
+                    null
+                }
+            }
+        if (start == null) return false
+        startPlayback(start, positionMs = 0L)
+        return true
+    }
+
     override fun pause() {
         player.controls().setPause(true)
     }
