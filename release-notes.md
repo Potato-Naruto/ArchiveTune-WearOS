@@ -62,7 +62,7 @@ The bundled build should not need VLC. If the window reports libvlc missing, rei
 ## Technical
 - Compose Multiplatform desktop UI, shared `:core` InnerTube client with the phone
 - `WEB_REMIX` browse with cookie + SAPISIDHASH and the account's channel `datasyncId`
-- 168 JVM tests (104 desktop, 64 device-sync); 3 network-gated tests skipped by default
+- 170 JVM tests (106 desktop, 64 device-sync); 3 network-gated tests skipped by default
 
 ## License
 ArchiveTune — GPL-3.0. Portions © vossgraves, © Rukamori.

@@ -54,7 +54,7 @@ Run `ArchiveTune-16.1.0.msi`. The upgrade UUID is unchanged, so it replaces 15.x
 - First search after a cold start performs the visitor-data handshake and can take a few seconds.
 - The Google device-code path uses YouTube's public OAuth client; if Google rotates it, the code
   path stops working while cookie sign-in continues to.
-- 168 JVM tests pass (104 desktop, 64 device-sync), with 3 network-gated tests skipped by default.
+- 170 JVM tests pass (106 desktop, 64 device-sync), with 3 network-gated tests skipped by default.
   Run them with `./gradlew :desktop:test :devicesync:test`.
 
 ## License
