@@ -36,11 +36,14 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.desktop.account.AccountController
 import moe.rukamori.archivetune.desktop.account.DesktopAccountStore
+import moe.rukamori.archivetune.desktop.account.DesktopSettings
 import moe.rukamori.archivetune.desktop.account.LibraryRepository
 import moe.rukamori.archivetune.desktop.account.PlaylistDetailController
 import moe.rukamori.archivetune.desktop.browse.BrowseController
 import moe.rukamori.archivetune.desktop.browse.SearchRepository
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
+import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
+import moe.rukamori.archivetune.desktop.sort.TrackSortKey
 import moe.rukamori.archivetune.desktop.stream.InnerTubeStreamResolver
 import moe.rukamori.archivetune.desktop.ui.AccountPane
 import moe.rukamori.archivetune.desktop.ui.ArchiveTuneTheme
@@ -113,10 +116,14 @@ fun main() {
                 }
             }
 
+        // Read once per composition so the window and the setters agree on what is currently
+        // stored; every write still goes through `accountController.settings` for the freshest copy.
+        val settings = accountController.settings
+
         // The playlists a signed-in account owns are fetched once at restore; the Library tab's
         // Refresh button calls the same entry point.
-        val persistSettings: (moe.rukamori.archivetune.desktop.account.DesktopSettings) -> Unit = { settings ->
-            accountController.updateSettings(settings.copy(tab = tab.value.name, volume = volume.intValue))
+        val persistSettings: (DesktopSettings) -> Unit = { next ->
+            accountController.updateSettings(next.copy(tab = tab.value.name, volume = volume.intValue))
         }
 
         // One entry point for "play this list from here", so the queue the UI shows can never
@@ -266,7 +273,37 @@ fun main() {
                                     onPlayAllPlaylist = { tracks -> playQueue(tracks, 0) },
                                     onEnqueuePlaylist = { tracks -> enqueueTracks(tracks) },
                                     onPlayPlaylistTrack = { tracks, index -> playQueue(tracks, index) },
-                                    compactRows = accountController.settings.compactRows,
+                                    librarySort = PlaylistSortKey.fromStorage(settings.librarySort),
+                                    librarySortDescending = settings.librarySortDescending,
+                                    onLibrarySortChange = { key, descending ->
+                                        persistSettings(
+                                            accountController.settings.copy(
+                                                librarySort = key.storageKey,
+                                                librarySortDescending = descending,
+                                            ),
+                                        )
+                                    },
+                                    trackSort = TrackSortKey.fromStorage(settings.trackSort),
+                                    trackSortDescending = settings.trackSortDescending,
+                                    onTrackSortChange = { key, descending ->
+                                        persistSettings(
+                                            accountController.settings.copy(
+                                                trackSort = key.storageKey,
+                                                trackSortDescending = descending,
+                                            ),
+                                        )
+                                    },
+                                    searchSort = TrackSortKey.fromStorage(settings.searchSort),
+                                    searchSortDescending = settings.searchSortDescending,
+                                    onSearchSortChange = { key, descending ->
+                                        persistSettings(
+                                            accountController.settings.copy(
+                                                searchSort = key.storageKey,
+                                                searchSortDescending = descending,
+                                            ),
+                                        )
+                                    },
+                                    compactRows = settings.compactRows,
                                 )
                             }
                         }
@@ -281,9 +318,7 @@ fun main() {
                     SettingsDialog(
                         settings = accountController.settings,
                         accountName = accountDisplayName(accountController.account),
-                        onSettingsChange = { settings ->
-                            accountController.updateSettings(settings.copy(tab = tab.value.name, volume = volume.intValue))
-                        },
+                        onSettingsChange = { next -> persistSettings(next) },
                         onOpenAccount = {
                             showSettings.value = false
                             showAccount.value = true
