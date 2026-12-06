@@ -51,6 +51,12 @@ data class DesktopSettings(
     @SerialName("dark_theme") val darkTheme: String = "system",
     @SerialName("seed_color") val seedColor: Long = 0xFFED5564,
     @SerialName("compact_rows") val compactRows: Boolean = false,
+    @SerialName("sort_library") val librarySort: String = "original",
+    @SerialName("sort_library_desc") val librarySortDescending: Boolean = false,
+    @SerialName("sort_tracks") val trackSort: String = "original",
+    @SerialName("sort_tracks_desc") val trackSortDescending: Boolean = false,
+    @SerialName("sort_search") val searchSort: String = "original",
+    @SerialName("sort_search_desc") val searchSortDescending: Boolean = false,
 )
 
 /**

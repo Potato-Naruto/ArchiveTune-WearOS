@@ -134,4 +134,37 @@ class DesktopAccountStoreTest {
         assertFalse(store.loadSession().isSignedIn)
         assertEquals(33, store.loadSettings().volume)
     }
+
+    @Test
+    fun `sort choices survive a reload`() {
+        val store = DesktopAccountStore(root = folder.newFolder("sort-store"))
+        store.saveSettings(
+            DesktopSettings(
+                trackSort = "title",
+                trackSortDescending = true,
+                librarySort = "author",
+                searchSort = "duration",
+            ),
+        )
+
+        val loaded = store.loadSettings()
+        assertEquals("title", loaded.trackSort)
+        assertTrue(loaded.trackSortDescending)
+        assertEquals("author", loaded.librarySort)
+        assertEquals("duration", loaded.searchSort)
+    }
+
+    @Test
+    fun `a settings file without sort fields keeps the other values`() {
+        val root = folder.newFolder("legacy-settings")
+        File(root, "settings.json").writeText(
+            """{"volume":42,"tab":"queue","dark_theme":"dark","seed_color":123,"compact_rows":true}""",
+        )
+
+        val loaded = DesktopAccountStore(root).loadSettings()
+        assertEquals(42, loaded.volume)
+        assertEquals("dark", loaded.darkTheme)
+        assertEquals("original", loaded.trackSort)
+        assertFalse(loaded.trackSortDescending)
+    }
 }
