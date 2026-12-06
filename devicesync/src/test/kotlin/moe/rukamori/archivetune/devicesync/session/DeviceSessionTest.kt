@@ -8,13 +8,18 @@
 
 package moe.rukamori.archivetune.devicesync.session
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import moe.rukamori.archivetune.devicesync.wire.ACTION_PAUSE
 import moe.rukamori.archivetune.devicesync.wire.ACTION_PLAY
+import moe.rukamori.archivetune.devicesync.wire.ACTION_PLAY_INDEX
+import moe.rukamori.archivetune.devicesync.wire.ACTION_PULL
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SEEK
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_NEXT
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_PREV
@@ -22,6 +27,7 @@ import moe.rukamori.archivetune.devicesync.wire.Bye
 import moe.rukamori.archivetune.devicesync.wire.Cmd
 import moe.rukamori.archivetune.devicesync.wire.DEFAULT_MAX_TRACKS
 import moe.rukamori.archivetune.devicesync.wire.DeviceMessage
+import moe.rukamori.archivetune.devicesync.wire.ERROR_PROTOCOL_UNSUPPORTED
 import moe.rukamori.archivetune.devicesync.wire.ERROR_TRANSFER_REJECTED
 import moe.rukamori.archivetune.devicesync.wire.ErrorMessage
 import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_NEGOTIATED
@@ -31,6 +37,7 @@ import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import moe.rukamori.archivetune.devicesync.wire.Transfer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.TimeUnit
@@ -349,7 +356,250 @@ class DeviceSessionTest {
         }
     }
 
+    // ---- controller role --------------------------------------------------
+
+    @Test
+    fun `controller loop surfaces peer state`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val states = mutableListOf<DeviceState>()
+            val controller = DeviceSession(controllerPipe, RecordingSink())
+
+            val loop = async { controller.runControllerLoop(onState = { states += it }) }
+            playerPipe.send(State(track = queue[1], index = 1, positionMs = 500, playing = true, queueLength = 3))
+            playerPipe.send(Bye(reason = "done"))
+            loop.join()
+
+            assertEquals(1, states.size)
+            assertEquals(1, states.single().index)
+            assertEquals(queue[1].id, states.single().track?.id)
+            assertEquals(500L, states.single().positionMs)
+        }
+    }
+
+    @Test
+    fun `controller loop assembles a queue snapshot`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val queues = mutableListOf<List<TrackRef>>()
+            val controller = DeviceSession(controllerPipe, RecordingSink())
+            val large = List(2_000) { track("t$it", "T$it", 1_000) }
+
+            val loop = async { controller.runControllerLoop(onQueue = { queues += it }) }
+            chunkStates(large, version = 1).forEach { playerPipe.send(it) }
+            playerPipe.send(Bye(reason = "done"))
+            loop.join()
+
+            assertEquals(1, queues.size)
+            assertEquals(large, queues.single())
+        }
+    }
+
+    @Test
+    fun `controller loop applies a pulled transfer and acknowledges it`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val controllerSink = RecordingSink()
+            val applied = mutableListOf<DeviceState>()
+            val controller = DeviceSession(controllerPipe, controllerSink)
+
+            val loop = async { controller.runControllerLoop(onTransfer = { applied += it }) }
+            playerPipe.send(Transfer(queue = queue, index = 1, positionMs = 250, playing = true))
+
+            val ack = playerPipe.receive()
+            assertTrue("reply=$ack", ack is State)
+            assertEquals(queue[1].id, (ack as State).track?.id)
+            assertEquals(1, controllerSink.lastPlay?.index)
+            assertEquals(queue.map { it.id }, controllerSink.lastPlay?.queue?.map { it.id })
+            assertEquals(1, applied.size)
+
+            playerPipe.send(Bye(reason = "done"))
+            loop.join()
+        }
+    }
+
+    @Test
+    fun `controller loop ignores commands because it is not the player`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val controllerSink = RecordingSink()
+            val controller = DeviceSession(controllerPipe, controllerSink)
+
+            val loop = async { controller.runControllerLoop() }
+            playerPipe.send(Cmd(action = ACTION_PAUSE))
+            playerPipe.send(Bye(reason = "done"))
+            loop.join()
+
+            assertTrue("a controller must not act on its own commands", controllerSink.calls.isEmpty())
+        }
+    }
+
+    @Test
+    fun `play index plays the requested track without replacing the queue`() {
+        runBlocking {
+            val (senderPipe, receiverPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val large = List(2_000) { track("t$it", "T$it", 1_000) }
+            val player =
+                DeviceSession(
+                    pipe = receiverPipe,
+                    sink = playerSink,
+                    queueProvider = { QueueSnapshot(large, 0, 0, true) },
+                )
+
+            val loop = async { player.runRemoteLoop() }
+            senderPipe.send(Cmd(action = ACTION_PLAY_INDEX, index = 1_999))
+            senderPipe.send(Bye(reason = "done"))
+            loop.join()
+
+            assertEquals(1_999, playerSink.lastPlay?.index)
+            assertEquals("the queue must be the same one the row indexes into", 2_000, playerSink.lastPlay?.queue?.size)
+        }
+    }
+
+    @Test
+    fun `pull sends the current queue and pauses after the ack`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val large = List(2_000) { track("t$it", "T$it", 1_000) }
+            val player =
+                DeviceSession(
+                    pipe = playerPipe,
+                    sink = playerSink,
+                    queueProvider = { QueueSnapshot(large, 0, 12_000, true) },
+                    peerMaxTracks = MAX_TRACKS_NEGOTIATED,
+                )
+
+            val loop = async { player.runRemoteLoop() }
+            controllerPipe.send(Cmd(action = ACTION_PULL))
+
+            val transfer = controllerPipe.receive()
+            assertTrue("reply=$transfer", transfer is Transfer)
+            val pulled = transfer as Transfer
+            assertEquals(2_000, pulled.queue.size)
+            assertEquals(12_000L, pulled.positionMs)
+
+            controllerPipe.send(
+                State(
+                    track = pulled.queue[pulled.index],
+                    index = pulled.index,
+                    positionMs = pulled.positionMs,
+                    playing = true,
+                    queueLength = pulled.queue.size,
+                ),
+            )
+            withTimeout(2_000) { while (playerSink.pauseCount == 0) yield() }
+            assertEquals(1, playerSink.pauseCount)
+
+            controllerPipe.send(Bye(reason = "done"))
+            loop.join()
+        }
+    }
+
+    @Test
+    fun `pull with no queue answers an error`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val player = DeviceSession(playerPipe, playerSink)
+
+            val loop = async { player.runRemoteLoop() }
+            controllerPipe.send(Cmd(action = ACTION_PULL))
+
+            val reply = controllerPipe.receive()
+            assertTrue("reply=$reply", reply is ErrorMessage)
+            assertEquals(ERROR_TRANSFER_REJECTED, (reply as ErrorMessage).code)
+            assertTrue(playerSink.calls.isEmpty())
+
+            controllerPipe.send(Bye(reason = "done"))
+            loop.join()
+        }
+    }
+
+    @Test
+    fun `an old peer's unknown action does not close the controller loop`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val failures = mutableListOf<String>()
+            val states = mutableListOf<DeviceState>()
+            val controller = DeviceSession(controllerPipe, RecordingSink())
+
+            val loop =
+                async {
+                    controller.runControllerLoop(
+                        onState = { states += it },
+                        onFailure = { code, _ -> failures += code },
+                    )
+                }
+            // This is exactly what a v1 phone answers when the desktop sends `pull`.
+            playerPipe.send(ErrorMessage(code = ERROR_PROTOCOL_UNSUPPORTED, message = "unknown action: pull"))
+            playerPipe.send(State(track = queue[0], index = 0, positionMs = 0, playing = false, queueLength = 3))
+            playerPipe.send(Bye(reason = "done"))
+            loop.join()
+
+            assertEquals(listOf(ERROR_PROTOCOL_UNSUPPORTED), failures)
+            assertEquals("the session must survive an old peer's refusal", 1, states.size)
+        }
+    }
+
+    @Test
+    fun `a transfer marks the session busy until the ack`() {
+        runBlocking {
+            val (senderPipe, receiverPipe) = inMemoryPipePair()
+            val gated = GatedPipe(senderPipe)
+            val sender = DeviceSession(gated, RecordingSink())
+            val receiver = DeviceSession(receiverPipe, RecordingSink())
+
+            val loop = async { receiver.runRemoteLoop() }
+            val transfer = async { sender.offerTransfer(queue = queue, index = 0, positionMs = 0, playing = true) }
+
+            withTimeout(2_000) { while (!sender.isSwitching) yield() }
+            assertTrue("a transfer in flight must mark the session busy", sender.isSwitching)
+
+            gated.gate.complete(Unit)
+            assertTrue(transfer.await() is TransferOutcome.Accepted)
+            assertFalse("the ack must release the busy flag", sender.isSwitching)
+
+            loop.cancelAndJoin()
+        }
+    }
+
     // ---- helpers ----------------------------------------------------------
+
+    private fun chunkStates(
+        tracks: List<TrackRef>,
+        version: Int,
+    ): List<State> =
+        (tracks.indices step QUEUE_CHUNK_TRACKS).map { start ->
+            State(
+                track = tracks.getOrNull(start),
+                index = start,
+                positionMs = 0,
+                playing = false,
+                queueLength = tracks.size,
+                queue = tracks.subList(start, minOf(start + QUEUE_CHUNK_TRACKS, tracks.size)),
+                queueStart = start,
+                queueTotal = tracks.size,
+                queueVersion = version,
+            )
+        }
+
+    /** Holds received frames until the test opens the gate, so "busy" can be observed. */
+    private class GatedPipe(
+        private val delegate: DevicePipe,
+    ) : DevicePipe {
+        val gate = CompletableDeferred<Unit>()
+
+        override suspend fun send(message: DeviceMessage) = delegate.send(message)
+
+        override suspend fun receive(): DeviceMessage {
+            gate.await()
+            return delegate.receive()
+        }
+
+        override suspend fun close() = delegate.close()
+    }
 
     private fun track(
         id: String,

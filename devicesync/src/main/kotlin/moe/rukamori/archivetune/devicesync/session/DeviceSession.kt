@@ -13,6 +13,8 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.devicesync.wire.ACTION_PAUSE
 import moe.rukamori.archivetune.devicesync.wire.ACTION_PLAY
+import moe.rukamori.archivetune.devicesync.wire.ACTION_PLAY_INDEX
+import moe.rukamori.archivetune.devicesync.wire.ACTION_PULL
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SEEK
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_NEXT
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_PREV
@@ -52,14 +54,30 @@ sealed interface TransferOutcome {
 /**
  * One authenticated connection's playback traffic.
  *
- * Two responsibilities that must not be merged: [offerTransfer] is the *sending* side (we
- * hand our queue away and stop), [runRemoteLoop] is the *receiving* side (we accept transfers
- * and execute commands). A device can be either, depending on who picked "play on".
+ * Three responsibilities that must not be merged: [offerTransfer] is the *sending* side (we
+ * hand our queue away and stop), [runRemoteLoop] is the *player* side (we accept transfers and
+ * execute commands), and [runControllerLoop] is the *controller* side (we watch the peer and
+ * mirror its queue). A device can be any of them, depending on who picked "play on".
+ *
+ * [queueProvider] is how the player role answers a `pull` or a `play_index`: the session may not
+ * own the player, so it asks. It returns null when there is nothing worth handing over.
  */
 class DeviceSession(
     private val pipe: DevicePipe,
     private val sink: PlaybackSink,
+    private val queueProvider: () -> QueueSnapshot? = { null },
+    private val peerMaxTracks: Int = DEFAULT_MAX_TRACKS,
+    private val onPullFinished: (TransferOutcome) -> Unit = {},
 ) {
+    @Volatile
+    private var switching = false
+
+    /**
+     * True while a transfer is in flight. Heartbeats must not be written during one: the sender
+     * is blocked waiting for the single ack frame, and an interleaved `state` would be read as it.
+     */
+    val isSwitching: Boolean get() = switching
+
     /**
      * Hands [queue] to the peer and, once it acks, stops playing locally.
      *
@@ -74,6 +92,21 @@ class DeviceSession(
         positionMs: Long,
         playing: Boolean,
         maxTracks: Int = DEFAULT_MAX_TRACKS,
+    ): TransferOutcome {
+        switching = true
+        return try {
+            sendTransfer(queue, index, positionMs, playing, maxTracks)
+        } finally {
+            switching = false
+        }
+    }
+
+    private suspend fun sendTransfer(
+        queue: List<TrackRef>,
+        index: Int,
+        positionMs: Long,
+        playing: Boolean,
+        maxTracks: Int,
     ): TransferOutcome {
         val limit = maxTracks.coerceIn(1, MAX_TRACKS_NEGOTIATED)
         val problem = validateOutbound(queue, index, limit)
@@ -201,6 +234,56 @@ class DeviceSession(
         }
     }
 
+    /**
+     * Watches the player we are controlling.
+     *
+     * Unlike [runRemoteLoop] this side is not allowed to touch playback on its own behalf: a
+     * `cmd` arriving here is either a stale frame from a peer that still thinks we are the player
+     * or a protocol misuse, and acting on it would make both devices skip. It is therefore
+     * ignored. An `error` is *not* fatal — an old peer answers `unknown action: pull` and the
+     * session must survive so the user can still press play/pause.
+     */
+    suspend fun runControllerLoop(
+        onState: (DeviceState) -> Unit = {},
+        onQueue: (List<TrackRef>) -> Unit = {},
+        onTransfer: (DeviceState) -> Unit = {},
+        onFailure: (code: String, message: String) -> Unit = { _, _ -> },
+    ) {
+        val assembler = QueueAssembler()
+        while (true) {
+            val message =
+                try {
+                    pipe.receive()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    return
+                }
+
+            when (message) {
+                is State -> {
+                    // A state carrying queue fields is part of a snapshot; only publish the
+                    // queue once every chunk is present, and otherwise just track the now-playing
+                    // state so the remote screen is never blank while chunks trickle in.
+                    val queue = assembler.accept(message)
+                    if (queue != null) onQueue(queue) else onState(message.toDeviceState())
+                }
+
+                is Transfer -> {
+                    val applied = receiveTransfer(message)
+                    if (applied != null) onTransfer(applied)
+                }
+
+                // We are the controller; a player-only command is not ours to execute.
+                is Cmd -> Unit
+
+                is ErrorMessage -> onFailure(message.code, message.message)
+                is Bye -> return
+                else -> Unit
+            }
+        }
+    }
+
     /** Pushes the local state; also the heartbeat that keeps the session alive. */
     suspend fun sendState(state: DeviceState) {
         pipe.send(
@@ -272,19 +355,34 @@ class DeviceSession(
     suspend fun sendCommand(
         action: String,
         positionMs: Long? = null,
+        index: Int? = null,
     ) {
-        pipe.send(Cmd(action = action, positionMs = positionMs))
+        pipe.send(Cmd(action = action, positionMs = positionMs, index = index))
+    }
+
+    /** Asks the player to hand its queue here, so this device can take over mid-track. */
+    suspend fun sendPull() {
+        pipe.send(Cmd(action = ACTION_PULL))
+    }
+
+    /** Plays one entry of the peer's mirrored queue without replacing that queue. */
+    suspend fun sendPlayIndex(index: Int) {
+        pipe.send(Cmd(action = ACTION_PLAY_INDEX, index = index))
     }
 
     suspend fun sayGoodbye(reason: String = "user_quit") {
         runCatching { pipe.send(Bye(reason = reason)) }
     }
 
-    private suspend fun receiveTransfer(transfer: Transfer) {
+    /**
+     * Takes the peer's queue. Returns the applied state, or null when the transfer was refused —
+     * the refusal error has already been sent, so a caller only has to decide what to tell its UI.
+     */
+    private suspend fun receiveTransfer(transfer: Transfer): DeviceState? {
         val problem = validateInbound(transfer.queue, transfer.index)
         if (problem != null) {
             pipe.send(ErrorMessage(code = ERROR_TRANSFER_REJECTED, message = problem))
-            return
+            return null
         }
 
         val queue = transfer.queue.map { it.normalized() }
@@ -297,6 +395,14 @@ class DeviceSession(
 
         // The ack is what releases the sender's pause, so it must be sent only after the
         // sink has actually taken the queue.
+        val applied =
+            DeviceState(
+                track = track,
+                index = index,
+                positionMs = position,
+                playing = transfer.playing,
+                queueLength = queue.size,
+            )
         pipe.send(
             State(
                 track = track,
@@ -306,6 +412,7 @@ class DeviceSession(
                 queueLength = queue.size,
             ),
         )
+        return applied
     }
 
     private suspend fun applyCommand(cmd: Cmd) {
@@ -325,6 +432,69 @@ class DeviceSession(
                     )
                 } else {
                     sink.seekTo(position.coerceAtLeast(0L))
+                }
+            }
+
+            ACTION_PLAY_INDEX -> {
+                val index = cmd.index
+                val snapshot = queueProvider()
+                when {
+                    index == null ->
+                        pipe.send(
+                            ErrorMessage(
+                                code = ERROR_PROTOCOL_UNSUPPORTED,
+                                message = "play_index requires index",
+                            ),
+                        )
+
+                    snapshot == null || snapshot.queue.isEmpty() ->
+                        pipe.send(
+                            ErrorMessage(
+                                code = ERROR_TRANSFER_REJECTED,
+                                message = "nothing to play",
+                            ),
+                        )
+
+                    index < 0 || index > snapshot.queue.lastIndex ->
+                        pipe.send(
+                            ErrorMessage(
+                                code = ERROR_PROTOCOL_UNSUPPORTED,
+                                message = "index $index outside a queue of ${snapshot.queue.size}",
+                            ),
+                        )
+
+                    // The queue is deliberately reused, not replaced: the controller is pointing
+                    // at a row of the mirror it already has, and rebuilding the queue would
+                    // invalidate every other row's index.
+                    else ->
+                        sink.play(
+                            track = snapshot.queue[index],
+                            positionMs = 0,
+                            queue = snapshot.queue,
+                            index = index,
+                        )
+                }
+            }
+
+            ACTION_PULL -> {
+                val snapshot = queueProvider()
+                if (snapshot == null || snapshot.queue.isEmpty()) {
+                    pipe.send(
+                        ErrorMessage(
+                            code = ERROR_TRANSFER_REJECTED,
+                            message = "nothing to transfer",
+                        ),
+                    )
+                } else {
+                    val outcome =
+                        offerTransfer(
+                            queue = snapshot.queue,
+                            index = snapshot.index.coerceIn(0, snapshot.queue.lastIndex),
+                            positionMs = snapshot.positionMs,
+                            playing = snapshot.playing,
+                            maxTracks = peerMaxTracks,
+                        )
+                    onPullFinished(outcome)
                 }
             }
 
@@ -360,6 +530,15 @@ class DeviceSession(
             index < 0 || index > queue.lastIndex -> "index $index outside a queue of ${queue.size}"
             else -> null
         }
+
+    private fun State.toDeviceState(): DeviceState =
+        DeviceState(
+            track = track,
+            index = index,
+            positionMs = positionMs,
+            playing = playing,
+            queueLength = queueLength,
+        )
 
     companion object {
         /** Long enough for a slow device to start mpv, short enough to fail visibly. */
