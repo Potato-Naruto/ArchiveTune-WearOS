@@ -429,7 +429,7 @@ private fun LibraryContent(
             Spacer(Modifier.height(16.dp))
             Text("Playlists need the web session", style = MaterialTheme.typography.headlineSmall)
             Text(
-                text = "You are signed in for playback. YouTube Music serves its playlists only to the music.youtube.com session, so paste its cookie in Account once to bring them over.",
+                text = "You are signed in for playback. YouTube Music serves its playlists only to the music.youtube.com session, so choose Sign in with Google in Account once to bring them over.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

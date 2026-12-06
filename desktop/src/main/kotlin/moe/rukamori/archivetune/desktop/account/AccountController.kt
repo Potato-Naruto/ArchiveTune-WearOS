@@ -28,6 +28,12 @@ sealed interface AccountState {
         val code: YtmDeviceOAuth.DeviceCode,
     ) : AccountState
 
+    /**
+     * A browser window is open for a Google login. There is nothing to type here: the capture ends
+     * by itself when the browser holds a usable session.
+     */
+    data object AwaitingBrowser : AccountState
+
     data class SignedIn(
         val name: String,
         val email: String,
@@ -72,6 +78,7 @@ class AccountController(
     private val scope: CoroutineScope,
     private val oauth: YtmDeviceOAuth = YtmDeviceOAuth(store),
     private val library: LibraryRepository = LibraryRepository(),
+    private val browserLogin: BrowserLogin = BrowserLogin(),
 ) {
     var account: AccountState by mutableStateOf(AccountState.SignedOut)
         private set
@@ -83,6 +90,14 @@ class AccountController(
         private set
 
     private var loginJob: Job? = null
+
+    /**
+     * The session to return to if a browser sign-in is cancelled or its window is closed.
+     *
+     * Only a signed-in account is remembered: cancelling must not leave a previously working
+     * playback session looking signed out, and there is nothing to restore for a signed-out user.
+     */
+    private var accountBeforeBrowserLogin: AccountState.SignedIn? = null
 
     /** Applies any saved session at startup. Safe to call once; repeated calls are idempotent. */
     fun restore() {
@@ -180,7 +195,65 @@ class AccountController(
     fun cancelLogin() {
         loginJob?.cancel()
         loginJob = null
-        if (account is AccountState.AwaitingCode) account = AccountState.SignedOut
+        when (account) {
+            is AccountState.AwaitingCode -> account = AccountState.SignedOut
+            // Cancelling a browser sign-in must not sign out a session that already worked: an
+            // OAuth-only account is still signed in for playback, it just has no library yet.
+            is AccountState.AwaitingBrowser -> account = accountBeforeBrowserLogin ?: AccountState.SignedOut
+            else -> Unit
+        }
+        accountBeforeBrowserLogin = null
+    }
+
+    /**
+     * Starts the primary sign-in: a normal Google login in an installed Edge or Chrome.
+     *
+     * The browser runs on a disposable profile and the app reads the resulting YouTube Music
+     * session over the browser's DevTools endpoint, so the user never copies a cookie by hand.
+     * Nothing here is device-code OAuth: the library endpoint only accepts the web session, and
+     * this is how that session is obtained without developer tools.
+     */
+    fun startBrowserLogin() {
+        loginJob?.cancel()
+        accountBeforeBrowserLogin = account as? AccountState.SignedIn
+        loginJob =
+            scope.launch {
+                account = AccountState.AwaitingBrowser
+                when (val result = browserLogin.capture()) {
+                    is BrowserLogin.Result.Success -> {
+                        libraryState = LibraryState(loading = true)
+                        completeCookieSignIn(result.cookie)
+                    }
+
+                    is BrowserLogin.Result.Failure -> {
+                        account =
+                            when (result.reason) {
+                                BrowserLogin.Reason.NoBrowser ->
+                                    AccountState.Error(
+                                        "No Microsoft Edge or Google Chrome was found. Install one, " +
+                                            "or paste a cookie instead.",
+                                    )
+
+                                // A closed window is a deliberate action, not an error: go back to
+                                // whatever the account looked like before.
+                                BrowserLogin.Reason.Closed -> accountBeforeBrowserLogin ?: AccountState.SignedOut
+
+                                BrowserLogin.Reason.Timeout ->
+                                    AccountState.Error(
+                                        "The sign-in window timed out. Finish signing in to music.youtube.com " +
+                                            "and try again, or paste a cookie instead.",
+                                    )
+
+                                BrowserLogin.Reason.NoCookie ->
+                                    AccountState.Error(
+                                        "The browser closed without a YouTube session. Make sure the sign-in " +
+                                            "actually completed at music.youtube.com, then try again.",
+                                    )
+                            }
+                    }
+                }
+                accountBeforeBrowserLogin = null
+            }
     }
 
     /**
@@ -202,77 +275,87 @@ class AccountController(
             scope.launch {
                 account = AccountState.SignedOut
                 libraryState = LibraryState(loading = true)
-                YouTube.authState = PlaybackAuthState(cookie = cookie)
-                val info =
-                    try {
-                        YouTube.accountInfo().getOrNull()
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (_: Throwable) {
-                        null
-                    }
-                if (info == null) {
-                    YouTube.authState = PlaybackAuthState()
-                    account = AccountState.Error("The cookie was rejected. Make sure you are signed in to music.youtube.com, then copy it again.")
-                    libraryState = LibraryState()
-                    return@launch
-                }
-                val dataSyncId =
-                    try {
-                        YouTube.accountDataSyncId().getOrNull()
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (_: Throwable) {
-                        null
-                    }
-                if (dataSyncId == null) {
-                    YouTube.authState = PlaybackAuthState()
-                    account =
-                        AccountState.Error(
-                            "The cookie signed in, but the account's channel could not be read. " +
-                                "Open music.youtube.com once, then copy the cookie again.",
-                        )
-                    libraryState = LibraryState()
-                    return@launch
-                }
-
-                val visitorData = YouTube.visitorData
-                YouTube.authState =
-                    PlaybackAuthState(
-                        cookie = cookie,
-                        visitorData = visitorData,
-                        dataSyncId = dataSyncId,
-                    )
-
-                val previous = store.loadSession()
-                // Switching accounts must not leave the previous account's OAuth grant behind:
-                // playback would authenticate as someone the library is not showing.
-                val sameAccount =
-                    previous.accountEmail.isBlank() ||
-                        info.email.isNullOrBlank() ||
-                        previous.accountEmail == info.email
-                val session =
-                    previous.copy(
-                        cookie = cookie,
-                        visitorData = visitorData.orEmpty(),
-                        dataSyncId = dataSyncId,
-                        accountName = info.name,
-                        accountEmail = info.email.orEmpty(),
-                        accountHandle = info.channelHandle.orEmpty(),
-                        accessToken = if (sameAccount) previous.accessToken else "",
-                        refreshToken = if (sameAccount) previous.refreshToken else "",
-                        expiresAt = if (sameAccount) previous.expiresAt else 0L,
-                    )
-                store.saveSession(session)
-                account =
-                    AccountState.SignedIn(
-                        name = info.name,
-                        email = info.email.orEmpty(),
-                        handle = info.channelHandle.orEmpty(),
-                        libraryEnabled = true,
-                    )
-                refreshLibrary()
+                completeCookieSignIn(cookie)
             }
+    }
+
+    /**
+     * Validates and stores a YouTube Music web session, then loads the library.
+     *
+     * Shared by both ways of obtaining the cookie — the browser capture and the manual paste — so
+     * the account-switch, `datasyncId` and storage rules cannot drift apart between them.
+     */
+    private suspend fun completeCookieSignIn(cookie: String) {
+        YouTube.authState = PlaybackAuthState(cookie = cookie)
+        val info =
+            try {
+                YouTube.accountInfo().getOrNull()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                null
+            }
+        if (info == null) {
+            YouTube.authState = PlaybackAuthState()
+            account = AccountState.Error("The cookie was rejected. Make sure you are signed in to music.youtube.com, then copy it again.")
+            libraryState = LibraryState()
+            return
+        }
+        val dataSyncId =
+            try {
+                YouTube.accountDataSyncId().getOrNull()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                null
+            }
+        if (dataSyncId == null) {
+            YouTube.authState = PlaybackAuthState()
+            account =
+                AccountState.Error(
+                    "The cookie signed in, but the account's channel could not be read. " +
+                        "Open music.youtube.com once, then copy the cookie again.",
+                )
+            libraryState = LibraryState()
+            return
+        }
+
+        val visitorData = YouTube.visitorData
+        YouTube.authState =
+            PlaybackAuthState(
+                cookie = cookie,
+                visitorData = visitorData,
+                dataSyncId = dataSyncId,
+            )
+
+        val previous = store.loadSession()
+        // Switching accounts must not leave the previous account's OAuth grant behind:
+        // playback would authenticate as someone the library is not showing.
+        val sameAccount =
+            previous.accountEmail.isBlank() ||
+                info.email.isNullOrBlank() ||
+                previous.accountEmail == info.email
+        val session =
+            previous.copy(
+                cookie = cookie,
+                visitorData = visitorData.orEmpty(),
+                dataSyncId = dataSyncId,
+                accountName = info.name,
+                accountEmail = info.email.orEmpty(),
+                accountHandle = info.channelHandle.orEmpty(),
+                accessToken = if (sameAccount) previous.accessToken else "",
+                refreshToken = if (sameAccount) previous.refreshToken else "",
+                expiresAt = if (sameAccount) previous.expiresAt else 0L,
+            )
+        store.saveSession(session)
+        account =
+            AccountState.SignedIn(
+                name = info.name,
+                email = info.email.orEmpty(),
+                handle = info.channelHandle.orEmpty(),
+                libraryEnabled = true,
+            )
+        refreshLibrary()
     }
 
     fun signOut() {

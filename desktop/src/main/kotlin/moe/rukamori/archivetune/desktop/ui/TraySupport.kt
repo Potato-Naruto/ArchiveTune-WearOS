@@ -8,9 +8,6 @@
 
 package moe.rukamori.archivetune.desktop.ui
 
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 
@@ -39,35 +36,16 @@ internal fun closeAction(trayAvailable: Boolean): CloseAction =
 internal fun playPauseLabel(playing: Boolean): String = if (playing) "Pause" else "Play"
 
 /**
- * The tray icon: a purple disc with a white play triangle.
+ * The ArchiveTune mark, drawn at whatever size the caller provides.
  *
- * Drawn rather than shipped as a binary, so it stays in step with the theme and scales to whatever
- * size the tray asks for. Legible at 16px after Windows scales it, and visible against both light
- * and dark taskbars.
- *
- * A plain [DrawScope] extension rather than a bitmap: building an `ImageBitmap` outside a running
- * Compose scene throws ("No Compose UI graphics implementation is registered"), which would make
- * this untestable and fragile at startup.
+ * Kept as a [DrawScope] seam rather than a raw [Painter] so the tray-icon render tests can draw it
+ * into a real scene and verify that pixels actually appear. It is the shipped artwork, not a
+ * redrawn approximation: the previous purple-disc placeholder was legible but was not the product
+ * logo, which is exactly what the running window and taskbar showed.
  */
 internal fun DrawScope.drawTrayIcon() {
-    val side = size.minDimension
-    drawCircle(color = BRAND_PURPLE, radius = side / 2f * 0.96f)
-    val glyph =
-        Path().apply {
-            moveTo(side * 0.40f, side * 0.28f)
-            lineTo(side * 0.74f, side * 0.50f)
-            lineTo(side * 0.40f, side * 0.72f)
-            close()
-        }
-    drawPath(glyph, Color.White)
+    with(BrandIcon.painter) { draw(size) }
 }
 
-/** [drawTrayIcon] as something `Tray(icon = ...)` accepts. */
-internal object TrayIconPainter : Painter() {
-    override val intrinsicSize: Size = Size(32f, 32f)
-
-    override fun DrawScope.onDraw() = drawTrayIcon()
-}
-
-/** Material 3's baseline primary, so the tray matches the window's theme. */
-private val BRAND_PURPLE = Color(0xFF6750A4)
+/** [BrandIcon] as something `Window(icon = ...)` and `Tray(icon = ...)` accept. */
+internal val TrayIconPainter: Painter get() = BrandIcon.painter

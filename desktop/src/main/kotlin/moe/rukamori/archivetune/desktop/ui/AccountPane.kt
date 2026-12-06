@@ -60,15 +60,17 @@ import java.net.URI
 /**
  * The account screen.
  *
- * The lead action is a real Google sign-in in the system browser, completed by pasting the
- * resulting music.youtube.com session cookie. That is not a shortcut: playlists are served by
- * `WEB_REMIX`, which authenticates with the cookie + SAPISIDHASH pair and nothing else, so this is
- * the same credential the phone's WebView login produces. Once both devices hold it, they see one
- * account and one set of playlists — there is no upload step because nothing is stored locally.
+ * The lead action is a normal Google login in an installed Edge or Chrome. The browser runs on a
+ * disposable profile and the app reads the resulting music.youtube.com session over its DevTools
+ * endpoint, so the user never touches a cookie by hand. That session is not a shortcut: playlists
+ * are served by `WEB_REMIX`, which authenticates with the cookie + SAPISIDHASH pair and nothing
+ * else, so it is the same credential the phone's WebView login produces. Once both devices hold
+ * it, they see one account and one set of playlists — there is no upload step.
  *
- * The device-code flow is offered as an explicitly secondary option. It is a genuine Google login
- * and is the phone's alternative path, but it only authenticates playback; the screen says so
- * rather than letting a signed-in name imply the library arrived.
+ * The manual paste is kept only as a fallback for machines where no browser can be driven, and the
+ * device-code flow stays explicitly secondary: it is a genuine Google login and is the phone's
+ * alternative path, but it only authenticates playback, so the screen says so rather than letting
+ * a signed-in name imply the library arrived.
  */
 @Composable
 fun AccountPane(
@@ -132,9 +134,15 @@ fun AccountPane(
                 }
 
                 // Signed in for playback but not yet for the library: the unlock has to stay
-                // reachable here, or the user would have to sign out first to paste a cookie.
+                // reachable here, or the user would have to sign out first to get playlists.
                 if (!state.libraryEnabled) {
                     Spacer(Modifier.height(20.dp))
+                    Button(onClick = controller::startBrowserLogin) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign in with Google")
+                    }
+                    Spacer(Modifier.height(12.dp))
                     CookieCard(
                         cookieText = cookieText,
                         onCookieTextChange = { cookieText = it },
@@ -200,11 +208,31 @@ fun AccountPane(
                 TextButton(onClick = controller::cancelLogin) { Text("Cancel") }
             }
 
+            is AccountState.AwaitingBrowser -> {
+                Text("Finish signing in", style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "A browser window just opened. Sign in with Google there — this window finishes by itself and your playlists load as soon as the browser has the session.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 480.dp),
+                )
+                Spacer(Modifier.height(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Waiting for the browser…", style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = controller::cancelLogin) { Text("Cancel") }
+            }
+
             else -> {
                 Text("Sign in with Google", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Sign in to the same Google account the phone uses. Your YouTube Music playlists belong to the account, so both devices see the same lists once they are signed in here.",
+                    text = "Sign in to the same Google account the phone uses. A browser window opens so you can log in normally — no cookie to copy. Both devices then see the same playlists.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -212,10 +240,8 @@ fun AccountPane(
                 )
                 Spacer(Modifier.height(20.dp))
 
-                Button(onClick = { openBrowser("https://music.youtube.com") }) {
-                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Open music.youtube.com")
+                Button(onClick = controller::startBrowserLogin) {
+                    Text("Sign in with Google")
                 }
 
                 if (state is AccountState.Error) {
@@ -290,10 +316,10 @@ private fun CookieCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text("Finish signing in", style = MaterialTheme.typography.titleMedium)
+            Text("Paste a cookie instead", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "In the page that just opened, sign in with Google. Then use your browser's developer tools to copy the whole `cookie` request header for music.youtube.com and paste it here. It is stored only on this computer.",
+                text = "Only if the browser window cannot open. Sign in at music.youtube.com, then copy the whole `cookie` request header for that site from your browser's developer tools and paste it here. It is stored only on this computer.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
