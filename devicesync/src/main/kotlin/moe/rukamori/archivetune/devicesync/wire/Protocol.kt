@@ -23,6 +23,15 @@ const val MAX_FRAME_BYTES = 4 * 1024 * 1024
 /** Transfer size cap. Both sides enforce it; the sender truncates, the receiver rejects. */
 const val MAX_TRACKS_PER_TRANSFER = 500
 
+/** What a peer that never advertises `hello.maxTracks` may receive. */
+const val DEFAULT_MAX_TRACKS = 500
+
+/** The largest transfer a modern peer may negotiate. */
+const val MAX_TRACKS_NEGOTIATED = 5_000
+
+/** One `state` frame carries at most this many tracks when mirroring a queue. */
+const val QUEUE_CHUNK_TRACKS = 200
+
 /** Every string on the wire is trimmed to this many characters. */
 const val MAX_STRING_LENGTH = 512
 
@@ -44,6 +53,12 @@ const val ACTION_PAUSE = "pause"
 const val ACTION_SKIP_NEXT = "skip_next"
 const val ACTION_SKIP_PREV = "skip_prev"
 const val ACTION_SEEK = "seek"
+
+/** Ask the player to hand its queue back to this device. */
+const val ACTION_PULL = "pull"
+
+/** Play the queue entry at `cmd.index` without replacing the queue. */
+const val ACTION_PLAY_INDEX = "play_index"
 
 const val ERROR_AUTH_FAILED = "auth_failed"
 const val ERROR_APPROVAL_REQUIRED = "approval_required"

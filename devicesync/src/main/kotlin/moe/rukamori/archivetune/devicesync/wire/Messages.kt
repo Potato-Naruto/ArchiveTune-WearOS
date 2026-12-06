@@ -31,6 +31,7 @@ data class Hello(
     val groupTag: String,
     val pubKey: String,
     val nonce: String,
+    val maxTracks: Int? = null,
 ) : DeviceMessage
 
 @Serializable
@@ -64,6 +65,10 @@ data class State(
     val positionMs: Long,
     val playing: Boolean,
     val queueLength: Int,
+    val queue: List<TrackRef>? = null,
+    val queueStart: Int? = null,
+    val queueTotal: Int? = null,
+    val queueVersion: Int? = null,
 ) : DeviceMessage
 
 @Serializable
@@ -72,6 +77,7 @@ data class Cmd(
     val type: String = TYPE_CMD,
     val action: String,
     val positionMs: Long? = null,
+    val index: Int? = null,
 ) : DeviceMessage
 
 @Serializable
