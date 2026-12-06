@@ -25,6 +25,7 @@ import moe.rukamori.archivetune.devicesync.wire.DeviceMessage
 import moe.rukamori.archivetune.devicesync.wire.ERROR_TRANSFER_REJECTED
 import moe.rukamori.archivetune.devicesync.wire.ErrorMessage
 import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_NEGOTIATED
+import moe.rukamori.archivetune.devicesync.wire.QUEUE_CHUNK_TRACKS
 import moe.rukamori.archivetune.devicesync.wire.State
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import moe.rukamori.archivetune.devicesync.wire.Transfer
@@ -238,6 +239,26 @@ class DeviceSessionTest {
 
             senderPipe.send(Bye(reason = "done"))
             loop.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `a queue snapshot is sent in chunks of two hundred`() {
+        runBlocking {
+            val pipe = ScriptedPipe()
+            val session = DeviceSession(pipe, RecordingSink())
+            val state =
+                DeviceState(track = null, index = -1, positionMs = 0, playing = false, queueLength = 2_000)
+            val large = List(2_000) { track("t$it", "T$it", 1_000) }
+
+            session.sendQueueSnapshot(state, large, version = 7)
+
+            val frames = pipe.sent.filterIsInstance<State>()
+            assertEquals(10, frames.size)
+            assertTrue(frames.all { (it.queue?.size ?: 0) in 1..QUEUE_CHUNK_TRACKS })
+            assertTrue("every chunk must name the same snapshot", frames.all { it.queueVersion == 7 })
+            assertEquals((0 until 2_000 step QUEUE_CHUNK_TRACKS).toList(), frames.map { it.queueStart })
+            assertEquals(2_000, frames.first().queueTotal)
         }
     }
 

@@ -26,6 +26,7 @@ import moe.rukamori.archivetune.devicesync.wire.ErrorMessage
 import moe.rukamori.archivetune.devicesync.wire.MAX_FRAME_BYTES
 import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_NEGOTIATED
 import moe.rukamori.archivetune.devicesync.wire.MessageCodec
+import moe.rukamori.archivetune.devicesync.wire.QUEUE_CHUNK_TRACKS
 import moe.rukamori.archivetune.devicesync.wire.State
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import moe.rukamori.archivetune.devicesync.wire.Transfer
@@ -212,6 +213,57 @@ class DeviceSession(
             ),
         )
     }
+
+    /**
+     * Mirrors [tracks] as a versioned snapshot: consecutive `state` frames of at most
+     * [QUEUE_CHUNK_TRACKS] each. The receiver's [QueueAssembler] treats the version as the
+     * snapshot's identity, so a new snapshot simply invalidates an unfinished one.
+     */
+    suspend fun sendQueueSnapshot(
+        state: DeviceState,
+        tracks: List<TrackRef>,
+        version: Int,
+    ) {
+        val capped = tracks.take(MAX_TRACKS_NEGOTIATED).map { it.normalized() }
+        if (capped.isEmpty()) {
+            pipe.send(snapshotFrame(state, emptyList(), start = 0, total = 0, version = version))
+            return
+        }
+
+        var start = 0
+        while (start < capped.size) {
+            val chunk = capped.subList(start, minOf(start + QUEUE_CHUNK_TRACKS, capped.size))
+            pipe.send(
+                snapshotFrame(
+                    state = state,
+                    chunk = chunk,
+                    start = start,
+                    total = capped.size,
+                    version = version,
+                ),
+            )
+            start += chunk.size
+        }
+    }
+
+    private fun snapshotFrame(
+        state: DeviceState,
+        chunk: List<TrackRef>,
+        start: Int,
+        total: Int,
+        version: Int,
+    ): State =
+        State(
+            track = state.track,
+            index = state.index,
+            positionMs = state.positionMs,
+            playing = state.playing,
+            queueLength = total,
+            queue = chunk,
+            queueStart = start,
+            queueTotal = total,
+            queueVersion = version,
+        )
 
     /**
      * Tells the peer what to do. Used by the device that currently holds the UI but is not the
