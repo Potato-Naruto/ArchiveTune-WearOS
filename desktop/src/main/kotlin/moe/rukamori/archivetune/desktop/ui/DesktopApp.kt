@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +71,9 @@ import moe.rukamori.archivetune.desktop.account.LibraryState
 import moe.rukamori.archivetune.desktop.account.PlaylistDetailState
 import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
+import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
+import moe.rukamori.archivetune.desktop.sort.TrackSortKey
+import moe.rukamori.archivetune.desktop.sort.sortedFor
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import java.awt.FileDialog
@@ -95,6 +99,23 @@ enum class DesktopTab {
     }
 }
 
+/** Sort choices for track lists; [SortMenu] reads the first entry as the unsorted order. */
+private val TRACK_SORT_CHOICES =
+    listOf(
+        TrackSortKey.Original to "Original order",
+        TrackSortKey.Title to "Title",
+        TrackSortKey.Artist to "Artist",
+        TrackSortKey.Duration to "Duration",
+    )
+
+/** Sort choices for the playlist list; unsorted stays first for the same reason. */
+private val PLAYLIST_SORT_CHOICES =
+    listOf(
+        PlaylistSortKey.Original to "Original order",
+        PlaylistSortKey.Title to "Title",
+        PlaylistSortKey.Author to "Author",
+    )
+
 /**
  * The application surface: search on top, content in the middle, transport pinned to the bottom.
  *
@@ -115,7 +136,7 @@ fun DesktopApp(
     browse: BrowseUiState = BrowseUiState(),
     onQueryChange: (String) -> Unit = {},
     onSearch: () -> Unit = {},
-    onPlayResult: (Int) -> Unit = {},
+    onPlayResult: (List<TrackRef>, Int) -> Unit = { _, _ -> },
     tab: DesktopTab = DesktopTab.Search,
     onTabChange: (DesktopTab) -> Unit = {},
     queue: List<TrackRef> = emptyList(),
@@ -131,9 +152,18 @@ fun DesktopApp(
     onOpenPlaylist: (PlaylistSummary) -> Unit = {},
     onClosePlaylist: () -> Unit = {},
     onRetryPlaylist: () -> Unit = {},
-    onPlayAllPlaylist: (PlaylistDetailState) -> Unit = {},
-    onEnqueuePlaylist: (PlaylistDetailState) -> Unit = {},
-    onPlayPlaylistTrack: (Int) -> Unit = {},
+    onPlayAllPlaylist: (List<TrackRef>) -> Unit = {},
+    onEnqueuePlaylist: (List<TrackRef>) -> Unit = {},
+    onPlayPlaylistTrack: (List<TrackRef>, Int) -> Unit = { _, _ -> },
+    librarySort: PlaylistSortKey = PlaylistSortKey.Original,
+    librarySortDescending: Boolean = false,
+    onLibrarySortChange: (PlaylistSortKey, Boolean) -> Unit = { _, _ -> },
+    trackSort: TrackSortKey = TrackSortKey.Original,
+    trackSortDescending: Boolean = false,
+    onTrackSortChange: (TrackSortKey, Boolean) -> Unit = { _, _ -> },
+    searchSort: TrackSortKey = TrackSortKey.Original,
+    searchSortDescending: Boolean = false,
+    onSearchSortChange: (TrackSortKey, Boolean) -> Unit = { _, _ -> },
     compactRows: Boolean = false,
 ) {
     Row(modifier = Modifier.fillMaxSize()) {
@@ -164,6 +194,9 @@ fun DesktopApp(
                             onPlayResult = onPlayResult,
                             onRetry = onSearch,
                             compactRows = compactRows,
+                            searchSort = searchSort,
+                            searchSortDescending = searchSortDescending,
+                            onSearchSortChange = onSearchSortChange,
                         )
 
                     DesktopTab.Library ->
@@ -180,6 +213,12 @@ fun DesktopApp(
                             onPlayAllPlaylist = onPlayAllPlaylist,
                             onEnqueuePlaylist = onEnqueuePlaylist,
                             onPlayPlaylistTrack = onPlayPlaylistTrack,
+                            librarySort = librarySort,
+                            librarySortDescending = librarySortDescending,
+                            onLibrarySortChange = onLibrarySortChange,
+                            trackSort = trackSort,
+                            trackSortDescending = trackSortDescending,
+                            onTrackSortChange = onTrackSortChange,
                         )
 
                     DesktopTab.Queue ->
@@ -303,9 +342,12 @@ private fun TopBar(
 private fun BrowseContent(
     browse: BrowseUiState,
     nowPlayingId: String?,
-    onPlayResult: (Int) -> Unit,
+    onPlayResult: (List<TrackRef>, Int) -> Unit,
     onRetry: () -> Unit,
     compactRows: Boolean,
+    searchSort: TrackSortKey,
+    searchSortDescending: Boolean,
+    onSearchSortChange: (TrackSortKey, Boolean) -> Unit,
 ) {
     when {
         browse.searching && browse.results.isEmpty() -> CenteredMessage {
@@ -329,25 +371,46 @@ private fun BrowseContent(
             TextButton(onClick = onRetry) { Text("Try again") }
         }
 
-        browse.results.isNotEmpty() -> Column(modifier = Modifier.fillMaxSize()) {
-            // Re-searching keeps the previous list on screen; a thin bar says work is happening
-            // without replacing results the user may still be reading.
-            if (browse.searching) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        browse.results.isNotEmpty() -> {
+            // Sorting is a view, not a re-query: the results arrive in relevance order and stay
+            // that way, so an old index can never be applied to a different search's list.
+            val visibleResults =
+                remember(browse.results, searchSort, searchSortDescending) {
+                    browse.results.sortedFor(searchSort, searchSortDescending)
+                }
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Re-searching keeps the previous list on screen; a thin bar says work is happening
+                // without replacing results the user may still be reading.
+                if (browse.searching) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = songCountLabel(visibleResults.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SortMenu(
+                        selected = searchSort,
+                        choices = TRACK_SORT_CHOICES,
+                        descending = searchSortDescending,
+                        canReverse = searchSort != TrackSortKey.Original,
+                        onSelected = { onSearchSortChange(it, searchSortDescending) },
+                        onDescendingChange = { onSearchSortChange(searchSort, it) },
+                    )
+                }
+                TrackList(
+                    tracks = visibleResults,
+                    onPlay = { index -> onPlayResult(visibleResults, index) },
+                    nowPlayingId = nowPlayingId,
+                    compact = compactRows,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
             }
-            Text(
-                text = songCountLabel(browse.results.size),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp),
-            )
-            TrackList(
-                tracks = browse.results,
-                onPlay = onPlayResult,
-                nowPlayingId = nowPlayingId,
-                compact = compactRows,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
         }
 
         browse.hasSearched -> CenteredMessage {
@@ -402,9 +465,15 @@ private fun LibraryContent(
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onClosePlaylist: () -> Unit,
     onRetryPlaylist: () -> Unit,
-    onPlayAllPlaylist: (PlaylistDetailState) -> Unit,
-    onEnqueuePlaylist: (PlaylistDetailState) -> Unit,
-    onPlayPlaylistTrack: (Int) -> Unit,
+    onPlayAllPlaylist: (List<TrackRef>) -> Unit,
+    onEnqueuePlaylist: (List<TrackRef>) -> Unit,
+    onPlayPlaylistTrack: (List<TrackRef>, Int) -> Unit,
+    librarySort: PlaylistSortKey,
+    librarySortDescending: Boolean,
+    onLibrarySortChange: (PlaylistSortKey, Boolean) -> Unit,
+    trackSort: TrackSortKey,
+    trackSortDescending: Boolean,
+    onTrackSortChange: (TrackSortKey, Boolean) -> Unit,
 ) {
     when {
         detail != null ->
@@ -417,6 +486,9 @@ private fun LibraryContent(
                 onPlayAll = onPlayAllPlaylist,
                 onEnqueue = onEnqueuePlaylist,
                 onPlayTrack = onPlayPlaylistTrack,
+                trackSort = trackSort,
+                trackSortDescending = trackSortDescending,
+                onTrackSortChange = onTrackSortChange,
             )
 
         library.needsCookie -> CenteredMessage {
@@ -496,25 +568,39 @@ private fun LibraryContent(
             TextButton(onClick = onRefresh) { Text("Refresh") }
         }
 
-        else -> Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = playlistCountLabel(library.playlists.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onRefresh) { Text("Refresh") }
-            }
-            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                items(library.playlists, key = { it.id }) { playlist ->
-                    PlaylistRow(
-                        playlist = playlist,
-                        onOpen = { onOpenPlaylist(playlist) },
+        else -> {
+            val visiblePlaylists =
+                remember(library.playlists, librarySort, librarySortDescending) {
+                    library.playlists.sortedFor(librarySort, librarySortDescending)
+                }
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = playlistCountLabel(visiblePlaylists.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
                     )
+                    SortMenu(
+                        selected = librarySort,
+                        choices = PLAYLIST_SORT_CHOICES,
+                        descending = librarySortDescending,
+                        canReverse = librarySort != PlaylistSortKey.Original,
+                        onSelected = { onLibrarySortChange(it, librarySortDescending) },
+                        onDescendingChange = { onLibrarySortChange(librarySort, it) },
+                    )
+                    TextButton(onClick = onRefresh) { Text("Refresh") }
+                }
+                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    items(visiblePlaylists, key = { it.id }) { playlist ->
+                        PlaylistRow(
+                            playlist = playlist,
+                            onOpen = { onOpenPlaylist(playlist) },
+                        )
+                    }
                 }
             }
         }
@@ -576,10 +662,19 @@ private fun PlaylistDetailContent(
     compactRows: Boolean,
     onBack: () -> Unit,
     onRetry: () -> Unit,
-    onPlayAll: (PlaylistDetailState) -> Unit,
-    onEnqueue: (PlaylistDetailState) -> Unit,
-    onPlayTrack: (Int) -> Unit,
+    onPlayAll: (List<TrackRef>) -> Unit,
+    onEnqueue: (List<TrackRef>) -> Unit,
+    onPlayTrack: (List<TrackRef>, Int) -> Unit,
+    trackSort: TrackSortKey,
+    trackSortDescending: Boolean,
+    onTrackSortChange: (TrackSortKey, Boolean) -> Unit,
 ) {
+    // The visible list is the played list: "Play all" and a row click both take this exact
+    // snapshot, so sorting can never make a row play the track that used to sit at its index.
+    val visibleTracks =
+        remember(detail.tracks, trackSort, trackSortDescending) {
+            detail.tracks.sortedFor(trackSort, trackSortDescending)
+        }
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, end = 24.dp),
@@ -622,9 +717,17 @@ private fun PlaylistDetailContent(
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SortMenu(
+                        selected = trackSort,
+                        choices = TRACK_SORT_CHOICES,
+                        descending = trackSortDescending,
+                        canReverse = trackSort != TrackSortKey.Original,
+                        onSelected = { onTrackSortChange(it, trackSortDescending) },
+                        onDescendingChange = { onTrackSortChange(trackSort, it) },
+                    )
                     FilledTonalButton(
-                        onClick = { onPlayAll(detail) },
-                        enabled = detail.tracks.isNotEmpty() && !detail.loading,
+                        onClick = { onPlayAll(visibleTracks) },
+                        enabled = visibleTracks.isNotEmpty() && !detail.loading,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
@@ -635,8 +738,8 @@ private fun PlaylistDetailContent(
                         Text("Play all")
                     }
                     OutlinedButton(
-                        onClick = { onEnqueue(detail) },
-                        enabled = detail.tracks.isNotEmpty() && !detail.loading,
+                        onClick = { onEnqueue(visibleTracks) },
+                        enabled = visibleTracks.isNotEmpty() && !detail.loading,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlaylistAdd,
@@ -689,8 +792,8 @@ private fun PlaylistDetailContent(
 
             else ->
                 TrackList(
-                    tracks = detail.tracks,
-                    onPlay = onPlayTrack,
+                    tracks = visibleTracks,
+                    onPlay = { index -> onPlayTrack(visibleTracks, index) },
                     nowPlayingId = nowPlayingId,
                     compact = compactRows,
                     modifier = Modifier.weight(1f).fillMaxWidth(),

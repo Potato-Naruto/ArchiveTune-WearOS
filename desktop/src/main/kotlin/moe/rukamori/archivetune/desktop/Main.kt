@@ -237,7 +237,7 @@ fun main() {
                                     browse = browse.state,
                                     onQueryChange = browse::onQueryChange,
                                     onSearch = browse::search,
-                                    onPlayResult = { index -> playQueue(browse.state.results, index) },
+                                    onPlayResult = { tracks, index -> playQueue(tracks, index) },
                                     tab = tab.value,
                                     onTabChange = { next ->
                                         tab.value = next
@@ -263,11 +263,9 @@ fun main() {
                                     onOpenPlaylist = playlistDetail::open,
                                     onClosePlaylist = playlistDetail::close,
                                     onRetryPlaylist = playlistDetail::retry,
-                                    onPlayAllPlaylist = { detail -> playQueue(detail.tracks, 0) },
-                                    onEnqueuePlaylist = { detail -> enqueueTracks(detail.tracks) },
-                                    onPlayPlaylistTrack = { index ->
-                                        playlistDetail.state?.let { detail -> playQueue(detail.tracks, index) }
-                                    },
+                                    onPlayAllPlaylist = { tracks -> playQueue(tracks, 0) },
+                                    onEnqueuePlaylist = { tracks -> enqueueTracks(tracks) },
+                                    onPlayPlaylistTrack = { tracks, index -> playQueue(tracks, index) },
                                     compactRows = accountController.settings.compactRows,
                                 )
                             }

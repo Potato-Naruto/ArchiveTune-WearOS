@@ -15,6 +15,8 @@ import androidx.compose.ui.unit.Density
 import moe.rukamori.archivetune.desktop.account.PlaylistDetailState
 import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
+import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
+import moe.rukamori.archivetune.desktop.sort.TrackSortKey
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import org.jetbrains.skia.EncodedImageFormat
@@ -213,6 +215,50 @@ class DesktopAppRenderTest {
     }
 
     @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders a 2500-track playlist sorted by title`() {
+        // A sorted playlist must never make a row play its neighbour: this is the list size where
+        // an index into the raw order and an index into the visible order would diverge.
+        val detail =
+            PlaylistDetailState(
+                playlist = PlaylistSummary("p1", "Long playlist", "An artist", null, "2,500 songs"),
+                loading = false,
+                tracks =
+                    (1..2_500).map {
+                        TrackRef("video-$it", "Song ${2_501 - it}", "Artist $it", 180_000)
+                    },
+            )
+        val png =
+            renderToFile(
+                900,
+                600,
+                playing = false,
+                name = "sorted-playlist",
+                tab = DesktopTab.Library,
+                playlistDetail = detail,
+                trackSort = TrackSortKey.Title,
+                trackSortDescending = true,
+            )
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders sorted search results`() {
+        val results = (1..40).map { TrackRef("video-$it", "Song $it", "Artist", 200_000) }
+        val png =
+            renderToFile(
+                900,
+                600,
+                playing = true,
+                name = "sorted-search",
+                browse = BrowseUiState(query = "x", results = results, hasSearched = true, searchedQuery = "x"),
+                searchSort = TrackSortKey.Artist,
+            )
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
     private fun renderToFile(
         width: Int,
         height: Int,
@@ -223,6 +269,12 @@ class DesktopAppRenderTest {
         tab: DesktopTab = DesktopTab.Search,
         queue: List<TrackRef> = emptyList(),
         playlistDetail: PlaylistDetailState? = null,
+        librarySort: PlaylistSortKey = PlaylistSortKey.Original,
+        librarySortDescending: Boolean = false,
+        trackSort: TrackSortKey = TrackSortKey.Original,
+        trackSortDescending: Boolean = false,
+        searchSort: TrackSortKey = TrackSortKey.Original,
+        searchSortDescending: Boolean = false,
     ): File {
         val state =
             DeviceState(
@@ -255,6 +307,12 @@ class DesktopAppRenderTest {
                             tab = tab,
                             queue = queue,
                             playlistDetail = playlistDetail,
+                            librarySort = librarySort,
+                            librarySortDescending = librarySortDescending,
+                            trackSort = trackSort,
+                            trackSortDescending = trackSortDescending,
+                            searchSort = searchSort,
+                            searchSortDescending = searchSortDescending,
                         )
                     }
                 }
