@@ -14,9 +14,12 @@ import kotlinx.coroutines.runBlocking
 import moe.rukamori.archivetune.devicesync.identity.Identity
 import moe.rukamori.archivetune.devicesync.identity.groupTag
 import moe.rukamori.archivetune.devicesync.wire.Auth
+import moe.rukamori.archivetune.devicesync.wire.DEFAULT_MAX_TRACKS
 import moe.rukamori.archivetune.devicesync.wire.DeviceMessage
 import moe.rukamori.archivetune.devicesync.wire.ERROR_APPROVAL_TIMEOUT
 import moe.rukamori.archivetune.devicesync.wire.ERROR_AUTH_FAILED
+import moe.rukamori.archivetune.devicesync.wire.Hello
+import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_NEGOTIATED
 import moe.rukamori.archivetune.devicesync.wire.PLATFORM_ANDROID
 import moe.rukamori.archivetune.devicesync.wire.PLATFORM_WINDOWS
 import moe.rukamori.archivetune.devicesync.wire.WireBase64
@@ -229,7 +232,51 @@ class HandshakeTest {
         assertNull(storeB.pinned("dev-a"))
     }
 
+    @Test
+    fun `an old hello without a maximum negotiates five hundred`() {
+        assertEquals(DEFAULT_MAX_TRACKS, negotiatedMaxTracks(hello()))
+        assertEquals("a zero is not a negotiation", DEFAULT_MAX_TRACKS, negotiatedMaxTracks(hello(maxTracks = 0)))
+    }
+
+    @Test
+    fun `a maximum is clamped to five thousand`() {
+        assertEquals(MAX_TRACKS_NEGOTIATED, negotiatedMaxTracks(hello(maxTracks = 99_999)))
+        assertEquals(1_234, negotiatedMaxTracks(hello(maxTracks = 1_234)))
+    }
+
+    @Test
+    fun `authenticated results carry the peer maximum`() {
+        val storeA = InMemoryPeerStore(listOf(peerB))
+        val storeB = InMemoryPeerStore(listOf(peerA))
+
+        val (initiatorResult, responderResult) =
+            runPair(
+                initiator = handshake(deviceA, identityA, storeA),
+                responder = handshake(deviceB, identityB, storeB),
+            )
+
+        assertEquals(
+            MAX_TRACKS_NEGOTIATED,
+            (initiatorResult as HandshakeResult.Authenticated).peerMaxTracks,
+        )
+        assertEquals(
+            MAX_TRACKS_NEGOTIATED,
+            (responderResult as HandshakeResult.Authenticated).peerMaxTracks,
+        )
+    }
+
     // ---- helpers ----------------------------------------------------------
+
+    private fun hello(maxTracks: Int? = null) =
+        Hello(
+            deviceId = "dev-b",
+            deviceName = "DESKTOP-7F2",
+            platform = PLATFORM_WINDOWS,
+            groupTag = tag,
+            pubKey = WireBase64.encode(identityB.publicKey),
+            nonce = WireBase64.encode(ByteArray(Handshake.NONCE_BYTES)),
+            maxTracks = maxTracks,
+        )
 
     private fun handshake(
         local: LocalDevice,

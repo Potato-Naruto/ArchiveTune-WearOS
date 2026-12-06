@@ -17,6 +17,7 @@ import moe.rukamori.archivetune.devicesync.identity.matchesGroupTag
 import moe.rukamori.archivetune.devicesync.wire.Approve
 import moe.rukamori.archivetune.devicesync.wire.Auth
 import moe.rukamori.archivetune.devicesync.wire.Challenge
+import moe.rukamori.archivetune.devicesync.wire.DEFAULT_MAX_TRACKS
 import moe.rukamori.archivetune.devicesync.wire.DeviceMessage
 import moe.rukamori.archivetune.devicesync.wire.ERROR_APPROVAL_TIMEOUT
 import moe.rukamori.archivetune.devicesync.wire.ERROR_AUTH_FAILED
@@ -24,6 +25,7 @@ import moe.rukamori.archivetune.devicesync.wire.ERROR_INTERNAL
 import moe.rukamori.archivetune.devicesync.wire.ERROR_PROTOCOL_UNSUPPORTED
 import moe.rukamori.archivetune.devicesync.wire.ErrorMessage
 import moe.rukamori.archivetune.devicesync.wire.Hello
+import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_NEGOTIATED
 import moe.rukamori.archivetune.devicesync.wire.PLATFORM_ANDROID
 import moe.rukamori.archivetune.devicesync.wire.PLATFORM_WINDOWS
 import moe.rukamori.archivetune.devicesync.wire.WireBase64
@@ -35,6 +37,7 @@ sealed interface HandshakeResult {
     data class Authenticated(
         val peer: Peer,
         val newlyPaired: Boolean,
+        val peerMaxTracks: Int = DEFAULT_MAX_TRACKS,
     ) : HandshakeResult
 
     data class Rejected(
@@ -137,7 +140,7 @@ class Handshake(
             peerStore.pin(peer)
             peerStore.clearFailedApprovals(peer.deviceId)
         }
-        return HandshakeResult.Authenticated(peer, newlyPaired)
+        return HandshakeResult.Authenticated(peer, newlyPaired, negotiatedMaxTracks(hello))
     }
 
     private suspend fun runResponder(pipe: DevicePipe): HandshakeResult {
@@ -211,7 +214,7 @@ class Handshake(
             peerStore.pin(peer)
             peerStore.clearFailedApprovals(peer.deviceId)
         }
-        return HandshakeResult.Authenticated(peer, needApproval)
+        return HandshakeResult.Authenticated(peer, needApproval, negotiatedMaxTracks(hello))
     }
 
     private fun helloFor(): Hello =
@@ -222,6 +225,7 @@ class Handshake(
             groupTag = localDevice.groupTag,
             pubKey = identity.publicKeyWire,
             nonce = WireBase64.encode(newNonce()),
+            maxTracks = MAX_TRACKS_NEGOTIATED,
         )
 
     private fun newNonce(): ByteArray = ByteArray(NONCE_BYTES).also(random::nextBytes)
@@ -282,4 +286,17 @@ class Handshake(
         const val MAX_DEVICE_ID_CHARS = 64
         const val MAX_DEVICE_NAME_CHARS = 64
     }
+}
+
+/**
+ * How many tracks this peer may be sent.
+ *
+ * An absent `maxTracks` is a v1 peer, which only ever accepted 500. A silly value is treated as
+ * absent, and anything above [MAX_TRACKS_NEGOTIATED] is clamped rather than trusted: the cap is a
+ * memory bound on both sides, not a suggestion.
+ */
+internal fun negotiatedMaxTracks(hello: Hello): Int {
+    val advertised = hello.maxTracks ?: return DEFAULT_MAX_TRACKS
+    if (advertised <= 0) return DEFAULT_MAX_TRACKS
+    return advertised.coerceAtMost(MAX_TRACKS_NEGOTIATED)
 }

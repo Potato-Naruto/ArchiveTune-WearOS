@@ -20,10 +20,12 @@ import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_NEXT
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_PREV
 import moe.rukamori.archivetune.devicesync.wire.Bye
 import moe.rukamori.archivetune.devicesync.wire.Cmd
+import moe.rukamori.archivetune.devicesync.wire.DEFAULT_MAX_TRACKS
 import moe.rukamori.archivetune.devicesync.wire.DeviceMessage
 import moe.rukamori.archivetune.devicesync.wire.ERROR_TRANSFER_REJECTED
 import moe.rukamori.archivetune.devicesync.wire.ErrorMessage
-import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_PER_TRANSFER
+import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_NEGOTIATED
+import moe.rukamori.archivetune.devicesync.wire.State
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import moe.rukamori.archivetune.devicesync.wire.Transfer
 import org.junit.Assert.assertEquals
@@ -140,6 +142,85 @@ class DeviceSessionTest {
     }
 
     @Test
+    fun `a two thousand track queue transfers whole when the peer allows it`() {
+        runBlocking {
+            val (senderPipe, receiverPipe) = inMemoryPipePair()
+            val receiverSink = RecordingSink()
+            val receiver = DeviceSession(receiverPipe, receiverSink)
+            val sender = DeviceSession(senderPipe, RecordingSink())
+            val large = List(2_000) { track("t$it", "T$it", 1_000) }
+
+            val loop = async { receiver.runRemoteLoop() }
+            val outcome =
+                sender.offerTransfer(
+                    queue = large,
+                    index = 1_999,
+                    positionMs = 0,
+                    playing = true,
+                    maxTracks = MAX_TRACKS_NEGOTIATED,
+                )
+
+            val accepted = outcome as TransferOutcome.Accepted
+            assertEquals(2_000, accepted.sentTracks)
+            assertFalse("a 2,000-track queue must not be reported as truncated", accepted.truncated)
+            assertEquals(2_000, receiverSink.lastPlay?.queue?.size)
+            assertEquals(1_999, receiverSink.lastPlay?.index)
+
+            loop.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `an old peer still receives only five hundred tracks`() {
+        runBlocking {
+            val (senderPipe, receiverPipe) = inMemoryPipePair()
+            val receiverSink = RecordingSink()
+            val receiver = DeviceSession(receiverPipe, receiverSink)
+            val sender = DeviceSession(senderPipe, RecordingSink())
+            val large = List(2_000) { track("t$it", "T$it", 1_000) }
+
+            val loop = async { receiver.runRemoteLoop() }
+            val outcome =
+                sender.offerTransfer(
+                    queue = large,
+                    index = 0,
+                    positionMs = 0,
+                    playing = true,
+                    maxTracks = DEFAULT_MAX_TRACKS,
+                )
+
+            val accepted = outcome as TransferOutcome.Accepted
+            assertEquals(500, accepted.sentTracks)
+            assertEquals(2_000, accepted.requestedTracks)
+            assertTrue("the sender must be able to tell the user it truncated", accepted.truncated)
+            assertEquals(500, receiverSink.lastPlay?.queue?.size)
+
+            loop.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `an inbound queue up to the negotiated cap is accepted`() {
+        runBlocking {
+            val (senderPipe, receiverPipe) = inMemoryPipePair()
+            val receiverSink = RecordingSink()
+            val receiver = DeviceSession(receiverPipe, receiverSink)
+            val large = List(2_000) { track("t$it", "T$it", 1_000) }
+
+            val loop = async { receiver.runRemoteLoop() }
+            senderPipe.send(Transfer(queue = large, index = 0, positionMs = 0, playing = true))
+
+            val reply = senderPipe.receive()
+            assertTrue("reply=$reply", reply is State)
+            assertEquals(2_000, (reply as State).queueLength)
+            assertEquals(2_000, receiverSink.lastPlay?.queue?.size)
+
+            senderPipe.send(Bye(reason = "done"))
+            loop.join()
+        }
+    }
+
+    @Test
     fun `oversized inbound transfer is rejected not truncated`() {
         runBlocking {
             val (senderPipe, receiverPipe) = inMemoryPipePair()
@@ -147,7 +228,7 @@ class DeviceSessionTest {
             val receiver = DeviceSession(receiverPipe, receiverSink)
 
             val loop = async { receiver.runRemoteLoop() }
-            val huge = List(MAX_TRACKS_PER_TRANSFER + 1) { track("t$it", "T$it", 1_000) }
+            val huge = List(MAX_TRACKS_NEGOTIATED + 1) { track("t$it", "T$it", 1_000) }
             senderPipe.send(Transfer(queue = huge, index = 0, positionMs = 0, playing = true))
 
             val reply = senderPipe.receive()

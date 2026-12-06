@@ -18,11 +18,14 @@ import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_NEXT
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_PREV
 import moe.rukamori.archivetune.devicesync.wire.Bye
 import moe.rukamori.archivetune.devicesync.wire.Cmd
+import moe.rukamori.archivetune.devicesync.wire.DEFAULT_MAX_TRACKS
 import moe.rukamori.archivetune.devicesync.wire.DeviceMessage
 import moe.rukamori.archivetune.devicesync.wire.ERROR_PROTOCOL_UNSUPPORTED
 import moe.rukamori.archivetune.devicesync.wire.ERROR_TRANSFER_REJECTED
 import moe.rukamori.archivetune.devicesync.wire.ErrorMessage
-import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_PER_TRANSFER
+import moe.rukamori.archivetune.devicesync.wire.MAX_FRAME_BYTES
+import moe.rukamori.archivetune.devicesync.wire.MAX_TRACKS_NEGOTIATED
+import moe.rukamori.archivetune.devicesync.wire.MessageCodec
 import moe.rukamori.archivetune.devicesync.wire.State
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import moe.rukamori.archivetune.devicesync.wire.Transfer
@@ -31,7 +34,12 @@ sealed interface TransferOutcome {
     /** The peer acked and is now playing. The local sink has already been paused. */
     data class Accepted(
         val state: DeviceState,
-    ) : TransferOutcome
+        val sentTracks: Int = state.queueLength,
+        val requestedTracks: Int = sentTracks,
+    ) : TransferOutcome {
+        /** True when some of the queue stayed behind: an old peer, or the 4 MB frame budget. */
+        val truncated: Boolean get() = sentTracks < requestedTracks
+    }
 
     /** The peer refused, or never acked. Local playback was left untouched. */
     data class Rejected(
@@ -64,19 +72,52 @@ class DeviceSession(
         index: Int,
         positionMs: Long,
         playing: Boolean,
+        maxTracks: Int = DEFAULT_MAX_TRACKS,
     ): TransferOutcome {
-        val problem = validateOutbound(queue, index)
+        val limit = maxTracks.coerceIn(1, MAX_TRACKS_NEGOTIATED)
+        val problem = validateOutbound(queue, index, limit)
         if (problem != null) return TransferOutcome.Rejected(ERROR_TRANSFER_REJECTED, problem)
 
-        val truncated = queue.take(MAX_TRACKS_PER_TRANSFER).map { it.normalized() }
         val position = positionMs.coerceAtLeast(0L)
-        val message =
+        val requestedTracks = queue.size
+        var trimmed = queue.take(limit).map { it.normalized() }
+
+        fun frameFor(size: Int): Transfer =
             Transfer(
-                queue = truncated,
+                queue = trimmed.subList(0, size),
                 index = index,
                 positionMs = position,
                 playing = playing,
             )
+
+        fun fits(size: Int): Boolean =
+            MessageCodec.encode(frameFor(size)).toByteArray(Charsets.UTF_8).size <= MAX_FRAME_BYTES
+
+        if (!fits(trimmed.size)) {
+            // Shrink to the largest prefix that still fits the 4 MB frame. Binary search is safe
+            // because the encoded size only grows with the prefix length.
+            var low = index + 1
+            var high = trimmed.size
+            var best = -1
+            while (low <= high) {
+                val mid = (low + high) / 2
+                if (fits(mid)) {
+                    best = mid
+                    low = mid + 1
+                } else {
+                    high = mid - 1
+                }
+            }
+            if (best < 0) {
+                return TransferOutcome.Rejected(
+                    ERROR_TRANSFER_REJECTED,
+                    "current track is beyond the frame budget",
+                )
+            }
+            trimmed = trimmed.subList(0, best)
+        }
+
+        val message = frameFor(trimmed.size)
 
         val ack =
             try {
@@ -102,6 +143,8 @@ class DeviceSession(
                             playing = ack.playing,
                             queueLength = ack.queueLength,
                         ),
+                        sentTracks = trimmed.size,
+                        requestedTracks = requestedTracks,
                     )
                 }
             }
@@ -246,11 +289,12 @@ class DeviceSession(
     private fun validateOutbound(
         queue: List<TrackRef>,
         index: Int,
+        limit: Int,
     ): String? =
         when {
             queue.isEmpty() -> "nothing to transfer"
             index < 0 || index > queue.lastIndex -> "index $index outside a queue of ${queue.size}"
-            index >= MAX_TRACKS_PER_TRANSFER -> "index $index beyond the $MAX_TRACKS_PER_TRANSFER track cap"
+            index >= limit -> "index $index beyond the $limit track cap"
             else -> null
         }
 
@@ -260,7 +304,7 @@ class DeviceSession(
     ): String? =
         when {
             queue.isEmpty() -> "transfer carried an empty queue"
-            queue.size > MAX_TRACKS_PER_TRANSFER -> "transfer carried ${queue.size} tracks, cap is $MAX_TRACKS_PER_TRANSFER"
+            queue.size > MAX_TRACKS_NEGOTIATED -> "transfer carried ${queue.size} tracks, cap is $MAX_TRACKS_NEGOTIATED"
             index < 0 || index > queue.lastIndex -> "index $index outside a queue of ${queue.size}"
             else -> null
         }
