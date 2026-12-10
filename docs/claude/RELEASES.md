@@ -2,14 +2,14 @@
 
 ## Build
 
-Use the repository workflow and its existing signing secrets. Never commit or restore a keystore.
+Use the repository workflow and its signing secrets. Every release APK goes through `.github/signing/sign-release-apk.sh`, which signs with the historical key in the v2 slot and the current key in v3 plus the proof-of-rotation in `.github/signing/release-lineage.bin`. Never commit a keystore; the lineage is public data and is committed on purpose. A release signed with one key alone strands every install carrying the other identity.
 
 ```bash
 ./gradlew assembleGmsMobileUniversalDebug
 ./gradlew :app:testGmsMobileUniversalDebugUnitTest
 ```
 
-For a Canary candidate, inspect the GitHub Actions run for the `canary` branch, confirm the artifact is produced from the intended head SHA, and install the matching APK on a test device. `Canary build` (`canary.yml`) publishes a `C<yyyyMMddHHmm>` prerelease with `app-<dist>-<device>-<abi>-canary.apk` assets and keeps the newest five; `dev` pushes run `Nightly (canary) build` (`nightly.yml`), which publishes the equivalent `N<yyyyMMddHHmm>` prerelease and must preserve the historical signing identity.
+For a Canary candidate, inspect the GitHub Actions run for the `canary` branch, confirm the artifact is produced from the intended head SHA, and install the matching APK on a test device. `Canary build` (`canary.yml`) publishes a `C<yyyyMMddHHmm>` prerelease with `app-<dist>-<device>-<abi>-canary.apk` assets and keeps the newest five; `dev` pushes run `Nightly (canary) build` (`nightly.yml`), which publishes the equivalent `N<yyyyMMddHHmm>` prerelease and must keep the two-key rotation signature.
 
 Note what gates a release: the unit-test workflow is separate and the publishing job depends only on `check` and `build`, so a red test run does not stop a Canary prerelease from going out. Every prerelease the updater can see is a build users may install; treat a published tag as shipped.
 
