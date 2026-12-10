@@ -97,6 +97,8 @@ core.*
 !/core/
 *.so
 *.bin
+# The signing lineage is public proof-of-rotation data, not a secret: CI needs it to sign.
+!.github/signing/release-lineage.bin
 /.trae
 
 # Node server
