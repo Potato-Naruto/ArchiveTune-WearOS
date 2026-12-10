@@ -30,17 +30,8 @@ jobs:
             ~/.gradle/wrapper/
           key: desktop-${{ hashFiles('desktop/build.gradle.kts') }}-${{ hashFiles('gradle/libs.versions.toml') }}
 
-      - name: Install WiX Toolset 3.14
-        shell: pwsh
-        run: |
-          $installer = "C:\ProgramData\chocolatey\bin\choco.exe"
-          if (Test-Path $installer) {
-            Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix-v3.14.1/wix-v3.14.1.msi" -OutFile "$env:TEMP\wix.msi"
-            Start-Process "C:\ProgramData\chocolatey\bin\choco.exe" wix-v3.14 install --ignore-checksums -Y
-          } else {
-            Write-Host "Chocolatey not available, skipping WiX installation"
-          }
-
+      # createDistributable produces the app image only; WiX is needed by packageMsi, which this job
+      # does not run. Installing it here failed every build before the first line of Kotlin compiled.
       - name: Build desktop app image
         run: |
           .\gradlew.bat :desktop:createDistributable

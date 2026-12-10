@@ -9,6 +9,7 @@
 package moe.rukamori.archivetune.devicesync
 
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata as WireMetadata
 import moe.rukamori.archivetune.models.MediaMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,9 +31,13 @@ class TrackRefMappingTest {
             thumbnailUrl = "https://img.example/c.jpg",
         )
 
+    // media3 drops a tag on an item that has no URI (it lives in LocalConfiguration), and a URI
+    // needs the Android framework, so the mapping is exercised through wireTrack() directly.
+    private val noPlayerMetadata = WireMetadata.Builder().build()
+
     @Test
     fun `a tagged item keeps its identity, artist and length`() {
-        val wire = MediaItem.Builder().setMediaId(song.id).setTag(song).build().toWireTrack()!!
+        val wire = wireTrack(song.id, song, noPlayerMetadata, 0L)!!
 
         assertEquals(song.id, wire.id)
         assertEquals("Song", wire.title)
@@ -43,19 +48,32 @@ class TrackRefMappingTest {
     }
 
     @Test
-    fun `a measured duration wins over the tag`() {
-        val wire =
-            MediaItem.Builder()
-                .setMediaId(song.id)
-                .setTag(song)
+    fun `an untagged item falls back to the player metadata`() {
+        val playerMetadata =
+            WireMetadata
+                .Builder()
+                .setTitle("Wire Title")
+                .setArtist("Wire Artist")
+                .setAlbumTitle("Wire Album")
                 .build()
-                .toWireTrack(durationMs = 5_000L)!!
+
+        val wire = wireTrack(song.id, null, playerMetadata, 0L)!!
+
+        assertEquals("Wire Title", wire.title)
+        assertEquals("Wire Artist", wire.artist)
+        assertEquals("Wire Album", wire.album)
+    }
+
+    @Test
+    fun `a measured duration wins over the tag`() {
+        val wire = wireTrack(song.id, song, noPlayerMetadata, durationMs = 5_000L)!!
 
         assertEquals(5_000L, wire.durationMs)
     }
 
     @Test
     fun `an item without an id has nothing to send`() {
+        assertNull(wireTrack("", song, noPlayerMetadata, 0L))
         assertNull(MediaItem.Builder().setTag(song).build().toWireTrack())
         assertNull("a blank id cannot name a track on the peer", MediaItem.Builder().setMediaId("  ").build().toWireTrack())
     }

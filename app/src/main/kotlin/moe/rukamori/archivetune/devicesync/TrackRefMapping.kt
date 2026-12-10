@@ -9,9 +9,11 @@
 package moe.rukamori.archivetune.devicesync
 
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata as WireMetadata
 import java.util.Locale
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import moe.rukamori.archivetune.extensions.metadata
+import moe.rukamori.archivetune.models.MediaMetadata
 
 /**
  * The wire form of a queued item, or null when it has no identity to send.
@@ -20,11 +22,22 @@ import moe.rukamori.archivetune.extensions.metadata
  * length in millis, while the tag only carries whole seconds. The receiving device has no timeline
  * of ours at all, so this is the only place the duration can come from.
  */
-internal fun MediaItem.toWireTrack(durationMs: Long = 0L): TrackRef? {
+internal fun MediaItem.toWireTrack(durationMs: Long = 0L): TrackRef? =
+    wireTrack(mediaId, metadata, mediaMetadata, durationMs)
+
+/**
+ * Split out of [toWireTrack] because media3 only builds a [MediaItem.LocalConfiguration] — and the
+ * tag lives in it — once the item carries a URI. A JVM test cannot produce that URI, so the tag
+ * path would be unreachable through the item alone.
+ */
+internal fun wireTrack(
+    mediaId: String,
+    tag: MediaMetadata?,
+    wire: WireMetadata,
+    durationMs: Long,
+): TrackRef? {
     val id = mediaId.trim()
     if (id.isEmpty()) return null
-    val tag = metadata
-    val wire = mediaMetadata
     val millis = if (durationMs > 0L) durationMs else (tag?.duration ?: 0).toLong() * 1000L
     return TrackRef(
         id = id,
