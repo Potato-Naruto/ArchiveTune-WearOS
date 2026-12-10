@@ -8,9 +8,11 @@
 
 package moe.rukamori.archivetune.desktop.devices
 
-import kotlinx.serialization.Serializable
+import java.net.InetAddress
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -100,6 +102,15 @@ class DeviceDiscoveryTest {
         )
 
         assertNull(discoveredDevice(record, "abcdef"))
+    }
+
+    @Test
+    fun `only routable IPv4 addresses are browsed`() {
+        assertTrue(usableMdnsAddress(InetAddress.getByName("10.177.1.241")))
+        assertTrue(usableMdnsAddress(InetAddress.getByName("192.168.1.5")))
+        assertFalse("link-local cannot reach the phone", usableMdnsAddress(InetAddress.getByName("169.254.27.29")))
+        assertFalse("loopback", usableMdnsAddress(InetAddress.getByName("127.0.0.1")))
+        assertFalse("IPv6-only peers are reached by the resolver, not the advertisement", usableMdnsAddress(InetAddress.getByName("fe80::1")))
     }
 
     @Test

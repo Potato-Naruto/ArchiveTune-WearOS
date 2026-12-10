@@ -84,7 +84,7 @@ silence or a 403 mid-track.
 | Missing | Consequence today |
 |---|---|
 | Browsing beyond search (home, library, album, artist, playlist) | Search works, but there is no home feed or library, and an album/artist row in the results opens nothing. |
-| Devices-sync peer | The phone cannot "play on" the desktop. `:devicesync` is linked and the player implements the shared `PlayerControl`, but nothing speaks the protocol over the network. |
+| Devices-sync peer on real hardware | The desktop advertises, accepts and hands off (`DesktopDeviceSync`), but no transfer has been run between a real phone and a real PC yet. |
 
 **Packaging**: MSI installers can be built via `:desktop:createDistributable`; they contain libvlc and play without requiring a separate VLC installation. See `release.yml` for CI integration, though WiX Toolset 3.14 must be installed locally to produce an installer.
 | Player surface (milestone 5) | No full-screen now-playing view, lyrics or mini-player; the mirrored UI is partial. |
@@ -185,6 +185,13 @@ text is a no-op rather than a second round trip.
   instead of drifting.
 - `VlcPlayerControl` keeps the queue in Kotlin rather than in libvlc's media list, because
   `currentState()` has to report `index` and `queueLength` in the wire's terms.
+- `DesktopDeviceSync` mirrors the phone's manager: one mDNS advertisement per usable IPv4
+  interface (JmDNS, since Windows has no `NsdManager`), one listener, and one outgoing session that
+  stays open after a handoff so the transport can keep driving the peer. One instance per
+  interface matters on a typical Windows machine, where a VPN, Tailscale or Wi-Fi Direct adapter
+  otherwise wins the interface race and the phone is advertised on a network nobody shares. While that session is active the window shows the peer's
+  state and queue; selecting *This computer* in **Play on** sends `pull` and becomes the player
+  again.
 - `DesktopApp` is a pure function of `DeviceState`; `Main` owns the polling. That split is what
   makes the UI renderable off-screen, which is how the layout was checked without a display.
 

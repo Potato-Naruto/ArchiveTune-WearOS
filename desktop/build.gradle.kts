@@ -69,8 +69,11 @@ dependencies {
     // vlcj pulls vlcj-natives transitively (4.12.1 -> natives 4.12.0); declaring natives
     // separately would pin a version that does not exist for every vlcj release.
     implementation(libs.vlcj)
-    testImplementation(libs.junit)
-    testImplementation(libs.coroutines.test)
+    // JmDNS for mDNS service discovery on Windows, where there is no NsdManager.
+    implementation(libs.jmdns)
+    testImplementation(kotlin("test"))
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
 
 /**
@@ -140,6 +143,30 @@ val stageVlcRuntime by
             include("AUTHORS")
         }
         into(appResourcesRoot.map { it.dir("common").dir("vlc") })
+
+        // VLC records each plugin's timestamp in plugins.dat. A runtime whose DLLs are newer than
+        // that file - a VLC updated in place, or a copy taken after one - makes libvlc dlopen all
+        // ~365 plugins on every launch to rebuild the cache, which is seconds of startup each time
+        // the app opens. Regenerating it here ships a cache that matches the DLLs beside it.
+        doLast {
+            val plugins = appResourcesRoot.get().dir("common/vlc/plugins").asFile
+            val cacheGen = file(vlcRuntimeDir).resolve("vlc-cache-gen.exe")
+            if (!plugins.isDirectory) return@doLast
+            if (!cacheGen.isFile) {
+                logger.warn("[desktop] No vlc-cache-gen at $vlcRuntimeDir: plugin cache ships as copied.")
+                return@doLast
+            }
+            val process =
+                ProcessBuilder(cacheGen.absolutePath, plugins.absolutePath)
+                    // The tool resolves libvlc beside its own executable, not beside the argument.
+                    .directory(file(vlcRuntimeDir))
+                    .redirectErrorStream(true)
+                    .start()
+            val output = process.inputStream.readBytes().decodeToString()
+            if (process.waitFor() != 0) {
+                logger.warn("[desktop] vlc-cache-gen failed (${process.exitValue()}): $output")
+            }
+        }
     }
 
 // Ordered before the resources are assembled for the image, not merely before packaging starts:

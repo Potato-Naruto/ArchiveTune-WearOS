@@ -8,6 +8,8 @@
 
 package moe.rukamori.archivetune.desktop.player
 
+import moe.rukamori.archivetune.desktop.stream.ResolvedStream
+import moe.rukamori.archivetune.desktop.stream.StreamResolver
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -20,6 +22,7 @@ import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -171,7 +174,26 @@ class VlcPlayerControlTest {
         assertEquals(2, state.queueLength)
         assertEquals(1, state.index)
         assertEquals(wavs[1].absolutePath, state.track!!.id)
-        assertNull("currentQueue must stay null until stream resolution exists", control.currentQueue())
+        assertEquals("the queue is handoffable once it is playing", 2, control.currentQueue()!!.queue.size)
+    }
+
+    @Test
+    fun `current queue reports the internal queue and index`() {
+        val control = newControl()
+        val queue = listOf(track(wavs[0]), track(wavs[1]))
+        control.playQueue(queue, index = 1, positionMs = 500L, title = null)
+
+        assertTrue("never started", waitUntil(10_000) { control.currentState()?.playing == true })
+        val queueSnapshot = control.currentQueue()!!
+        assertEquals(queue.map { it.id }, queueSnapshot.queue.map { it.id })
+        assertEquals(1, queueSnapshot.index)
+        assertTrue("queue snapshot must have positionMs >= 0", queueSnapshot.positionMs >= 0L)
+    }
+
+    @Test
+    fun `an empty queue is not handoffable`() {
+        val control = newControl()
+        assertNull(control.currentQueue())
     }
 
     @Test
@@ -191,6 +213,48 @@ class VlcPlayerControlTest {
     }
 
     @Test
+    fun `the next queued track starts when one finishes`() {
+        val control = newControl()
+        control.playQueue(listOf(track(wavs[0]), track(wavs[1])), index = 0, positionMs = 0L, title = null)
+        assertTrue("never started", waitUntil(10_000) { control.currentState()?.playing == true })
+
+        assertTrue(
+            "the queue stopped at the end of its first track",
+            waitUntil(15_000) {
+                val state = control.currentState()
+                state?.index == 1 && state.playing
+            },
+        )
+        assertEquals(wavs[1].absolutePath, control.currentState()!!.track!!.id)
+    }
+
+    @Test
+    fun `the next stream is resolved while the current track still plays`() {
+        val requested = CopyOnWriteArrayList<String>()
+        val media = mapOf("stream-one" to wavs[0].absolutePath, "stream-two" to wavs[1].absolutePath)
+        val resolver =
+            StreamResolver { id ->
+                requested += id
+                ResolvedStream(
+                    url = media.getValue(id),
+                    mimeType = "audio/wav",
+                    bitrate = 128_000,
+                    expiresAtMs = System.currentTimeMillis() + 3_600_000L,
+                )
+            }
+        val control = openVlcPlayer(resolver).getOrThrow().also { this.control = it }
+        control.playQueue(
+            listOf(trackById("stream-one"), trackById("stream-two")),
+            index = 0,
+            positionMs = 0L,
+            title = null,
+        )
+
+        assertTrue("the next track was never warmed", waitUntil(10_000) { "stream-two" in requested })
+        assertEquals("the warm-up must not have replaced the playing track", "stream-one", control.currentState()!!.track!!.id)
+    }
+
+    @Test
     fun `appending to an idle engine starts the first appended track`() {
         val control = newControl()
         val started = control.appendToQueue(listOf(track(wavs[0])))
@@ -203,6 +267,14 @@ class VlcPlayerControlTest {
 
     private fun newControl(): VlcPlayerControl =
         openVlcPlayer().getOrThrow().also { control = it }
+
+    private fun trackById(id: String) =
+        TrackRef(
+            id = id,
+            title = id,
+            artist = "Test",
+            durationMs = 3_000L,
+        )
 
     private fun track(file: File) =
         TrackRef(

@@ -28,6 +28,13 @@ data class PlaylistSummary(
     val author: String?,
     val thumbnail: String?,
     val songCountText: String?,
+    /**
+     * When this computer first saw the playlist, in epoch milliseconds; `0` when unknown.
+     *
+     * The library browse carries no dates at all, so "date added" has to be recorded locally —
+     * the same thing the phone's database does for its own playlist list.
+     */
+    val addedAtMs: Long = 0L,
 )
 
 /**

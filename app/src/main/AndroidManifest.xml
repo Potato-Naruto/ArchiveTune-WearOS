@@ -7,9 +7,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Devices sync browses mDNS (NsdManager) so the phone can find the desktop on the LAN.
-         NSD itself needs no runtime grant; the multicast lock is what some OEM ROMs require
-         before they will deliver mDNS traffic. LAN only - no new network destination. -->
+    <!-- Devices sync talks to the LAN only: mDNS through NsdManager plus the sync listener.
+         This app targets API 37, and Android 17 blocks every one of those operations - NsdManager
+         registration and browsing, accepting the inbound sync socket, sending to a peer - until
+         ACCESS_LOCAL_NETWORK is granted. It is declared here and requested at runtime before
+         discovery starts (see StartDeviceSync); below API 37 the permission does not exist and
+         LAN access comes with INTERNET. The multicast lock is what some OEM ROMs require before
+         they will deliver mDNS traffic. LAN only - no new network destination. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

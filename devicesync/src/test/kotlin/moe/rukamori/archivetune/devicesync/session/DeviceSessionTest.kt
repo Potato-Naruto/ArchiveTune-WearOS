@@ -23,6 +23,7 @@ import moe.rukamori.archivetune.devicesync.wire.ACTION_PULL
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SEEK
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_NEXT
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_PREV
+import moe.rukamori.archivetune.devicesync.wire.ACTION_SYNC_QUEUE
 import moe.rukamori.archivetune.devicesync.wire.Bye
 import moe.rukamori.archivetune.devicesync.wire.Cmd
 import moe.rukamori.archivetune.devicesync.wire.DEFAULT_MAX_TRACKS
@@ -51,6 +52,42 @@ class DeviceSessionTest {
         )
 
     // ---- transfer ---------------------------------------------------------
+
+    @Test
+    fun `a stale heartbeat state is not taken for the transfer ack`() {
+        runBlocking {
+            val (senderPipe, receiverPipe) = inMemoryPipePair()
+            val sender = DeviceSession(senderPipe, RecordingSink())
+
+            // The receiver's heartbeat reached us before it read the transfer: an old queue.
+            receiverPipe.send(
+                State(
+                    track = track("z9", "Old queue", 1_000),
+                    index = 0,
+                    positionMs = 400,
+                    playing = true,
+                    queueLength = 1,
+                ),
+            )
+
+            val offer = async { sender.offerTransfer(queue = queue, index = 1, positionMs = 0, playing = true) }
+            val transfer = receiverPipe.receive() as Transfer
+            // The real ack: a state naming the track we asked the receiver to take.
+            receiverPipe.send(
+                State(
+                    track = transfer.queue[transfer.index],
+                    index = transfer.index,
+                    positionMs = 0,
+                    playing = true,
+                    queueLength = transfer.queue.size,
+                ),
+            )
+
+            val outcome = offer.await()
+            assertTrue("outcome=$outcome", outcome is TransferOutcome.Accepted)
+            assertEquals(queue[1].id, (outcome as TransferOutcome.Accepted).state.track?.id)
+        }
+    }
 
     @Test
     fun `transfer calls sink play with the full queue and position`() {
@@ -544,6 +581,18 @@ class DeviceSessionTest {
     }
 
     @Test
+    fun `a socket that dies mid-transfer is a rejection, not a throw`() {
+        runBlocking {
+            val sender = DeviceSession(FailingPipe(), RecordingSink())
+
+            val outcome = sender.offerTransfer(queue = queue, index = 0, positionMs = 0, playing = true)
+
+            assertTrue("outcome=$outcome", outcome is TransferOutcome.Rejected)
+            assertEquals(ERROR_TRANSFER_REJECTED, (outcome as TransferOutcome.Rejected).code)
+        }
+    }
+
+    @Test
     fun `a transfer marks the session busy until the ack`() {
         runBlocking {
             val (senderPipe, receiverPipe) = inMemoryPipePair()
@@ -562,6 +611,202 @@ class DeviceSessionTest {
             assertFalse("the ack must release the busy flag", sender.isSwitching)
 
             loop.cancelAndJoin()
+        }
+    }
+
+    // ---- queue edits ------------------------------------------------------
+
+    @Test
+    fun `a queue edit replaces the list and keeps the current track`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val player =
+                DeviceSession(
+                    pipe = playerPipe,
+                    sink = playerSink,
+                    queueProvider = { QueueSnapshot(queue, 1, 42_000, true) },
+                )
+            val controller = DeviceSession(controllerPipe, RecordingSink())
+            val edited = listOf(queue[1], queue[0], track("d4", "Delta", 4_000))
+
+            val loop = async { player.runRemoteLoop() }
+            controller.sendQueueSet(
+                state = DeviceState(track = queue[1], index = 1, positionMs = 42_000, playing = true, queueLength = 3),
+                tracks = edited,
+                version = 9,
+            )
+            withTimeout(2_000) { while (playerSink.lastPlay == null) yield() }
+
+            val play = checkNotNull(playerSink.lastPlay)
+            assertEquals(edited.map { it.id }, play.queue.map { it.id })
+            assertEquals("the playing track must survive an edit around it", queue[1].id, play.track.id)
+            assertEquals(0, play.index)
+            assertEquals("an edit must not restart the song", 42_000L, play.positionMs)
+
+            controllerPipe.send(Bye(reason = "done"))
+            loop.join()
+        }
+    }
+
+    @Test
+    fun `a queue edit that drops the current track starts at the top`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val player =
+                DeviceSession(
+                    pipe = playerPipe,
+                    sink = playerSink,
+                    queueProvider = { QueueSnapshot(queue, 1, 42_000, true) },
+                )
+            val controller = DeviceSession(controllerPipe, RecordingSink())
+            val edited = listOf(track("d4", "Delta", 4_000), track("e5", "Epsilon", 5_000))
+
+            val loop = async { player.runRemoteLoop() }
+            controller.sendQueueSet(
+                state = DeviceState(track = queue[1], index = 1, positionMs = 42_000, playing = true, queueLength = 3),
+                tracks = edited,
+                version = 3,
+            )
+            withTimeout(2_000) { while (playerSink.lastPlay == null) yield() }
+
+            val play = checkNotNull(playerSink.lastPlay)
+            assertEquals("d4", play.track.id)
+            assertEquals(0, play.index)
+            assertEquals(0L, play.positionMs)
+
+            controllerPipe.send(Bye(reason = "done"))
+            loop.join()
+        }
+    }
+
+    @Test
+    fun `a queue edit longer than one chunk is applied once, whole`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val player =
+                DeviceSession(
+                    pipe = playerPipe,
+                    sink = playerSink,
+                    queueProvider = { QueueSnapshot(queue, 0, 0L, true) },
+                )
+            val controller = DeviceSession(controllerPipe, RecordingSink())
+            val many = (0 until QUEUE_CHUNK_TRACKS + 5).map { track("t$it", "T$it", 1_000) }
+
+            val loop = async { player.runRemoteLoop() }
+            controller.sendQueueSet(
+                state = DeviceState(track = many[0], index = 0, positionMs = 0, playing = true, queueLength = many.size),
+                tracks = many,
+                version = 7,
+            )
+            withTimeout(2_000) { while (playerSink.lastPlay == null) yield() }
+
+            assertEquals("a chunked edit must arrive whole", many.size, checkNotNull(playerSink.lastPlay).queue.size)
+            assertEquals("half a queue must never be applied", 1, playerSink.calls.count { it.startsWith("play:") })
+
+            controllerPipe.send(Bye(reason = "done"))
+            loop.join()
+        }
+    }
+
+    @Test
+    fun `an empty queue edit never silences the player`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val player =
+                DeviceSession(
+                    pipe = playerPipe,
+                    sink = playerSink,
+                    queueProvider = { QueueSnapshot(queue, 0, 1_000L, true) },
+                )
+            val loop = async { player.runRemoteLoop() }
+
+            // What a peer that lost its own list would send: an edit with no rows at all.
+            controllerPipe.send(
+                State(
+                    track = queue[0],
+                    index = 0,
+                    positionMs = 0,
+                    playing = true,
+                    queueLength = 0,
+                    queue = emptyList(),
+                    queueStart = 0,
+                    queueTotal = 0,
+                    queueVersion = 1,
+                    queueSet = true,
+                ),
+            )
+            controllerPipe.send(Bye(reason = "done"))
+            loop.join()
+
+            assertTrue("an edit with no rows must not reach the sink", playerSink.calls.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a heartbeat from the controller does not replace the player's queue`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val player =
+                DeviceSession(
+                    pipe = playerPipe,
+                    sink = playerSink,
+                    queueProvider = { QueueSnapshot(queue, 1, 1_000L, true) },
+                )
+            val loop = async { player.runRemoteLoop() }
+
+            // No `queueSet` flag: this is the controller's mirror of what we already own, not an
+            // edit to apply. Applying it would restart the track on every heartbeat.
+            controllerPipe.send(
+                State(
+                    track = queue[2],
+                    index = 2,
+                    positionMs = 0,
+                    playing = true,
+                    queueLength = queue.size,
+                    queue = queue,
+                    queueStart = 0,
+                    queueTotal = queue.size,
+                    queueVersion = 4,
+                ),
+            )
+            controllerPipe.send(Bye(reason = "done"))
+            loop.join()
+
+            assertTrue("a plain snapshot must be ignored by the player", playerSink.calls.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a queue sync request is answered with the player's own queue`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val player =
+                DeviceSession(
+                    pipe = playerPipe,
+                    sink = RecordingSink(),
+                    queueProvider = { QueueSnapshot(queue, 1, 5_000L, true) },
+                )
+            val controller = DeviceSession(controllerPipe, RecordingSink())
+            val mirrored = mutableListOf<List<TrackRef>>()
+
+            val remote = async { player.runRemoteLoop() }
+            val loop = async { controller.runControllerLoop(onQueue = { mirrored += it }) }
+
+            controller.sendQueueSync()
+            withTimeout(2_000) { while (mirrored.isEmpty()) yield() }
+
+            assertEquals(queue.map { it.id }, mirrored.single().map { it.id })
+
+            // The controller is the one that has to stop here, so the bye travels player ->
+            // controller; the player is then cancelled out of its read.
+            playerPipe.send(Bye(reason = "done"))
+            loop.join()
+            remote.cancelAndJoin()
         }
     }
 
@@ -584,6 +829,15 @@ class DeviceSessionTest {
                 queueVersion = version,
             )
         }
+
+    /** A peer that closed the socket: every write fails, as it does after a rejected code. */
+    private class FailingPipe : DevicePipe {
+        override suspend fun send(message: DeviceMessage): Unit = throw java.io.IOException("connection reset")
+
+        override suspend fun receive(): DeviceMessage = throw java.io.IOException("connection reset")
+
+        override suspend fun close() = Unit
+    }
 
     /** Holds received frames until the test opens the gate, so "busy" can be observed. */
     private class GatedPipe(

@@ -8,6 +8,7 @@
 
 package moe.rukamori.archivetune.desktop.player
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +25,7 @@ import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import uk.co.caprica.vlcj.player.base.MediaPlayer
+import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
 import java.io.File
 
 /**
@@ -51,6 +53,28 @@ class VlcPlayerControl(
     private var queue: List<TrackRef> = emptyList()
     private var index: Int = -1
     private var pendingSeek: Job? = null
+
+    /**
+     * The track last handed to libvlc, so a `finished` event can be matched to a queue entry.
+     *
+     * Volatile because the callback arrives on a libvlc thread while the UI thread changes it.
+     */
+    @Volatile
+    private var playingTrackId: String? = null
+
+    init {
+        player.events().addMediaPlayerEventListener(
+            object : MediaPlayerEventAdapter() {
+                override fun finished(mediaPlayer: MediaPlayer) {
+                    // The queue is the queue: stopping after one track leaves the user pressing
+                    // next forever. This callback arrives on a libvlc dispatch thread, and
+                    // starting a media from inside that dispatch is how a player deadlocks with
+                    // itself, so the actual advance is handed to the engine's own dispatcher.
+                    scope.launch { advanceAfterFinish() }
+                }
+            },
+        )
+    }
 
     /**
      * The level the user asked for, or null until they ask.
@@ -159,8 +183,10 @@ class VlcPlayerControl(
         val activeResolver = resolver
         if (activeResolver == null || isDirectMedia(track.id)) {
             lastResolveError = null
+            playingTrackId = track.id
             player.media().play(track.id)
             applySeekWhenReady(positionMs)
+            prefetchNextAfter(track)
             return
         }
 
@@ -169,9 +195,11 @@ class VlcPlayerControl(
                 val resolved = activeResolver.resolve(track.id)
                 if (!latest.isCurrent(token)) return@launch
                 lastResolveError = null
+                playingTrackId = track.id
                 player.media().play(resolved.url)
                 applySeekWhenReady(positionMs)
-            } catch (cancellation: kotlinx.coroutines.CancellationException) {
+                prefetchNextAfter(track)
+            } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (failure: Throwable) {
                 if (!latest.isCurrent(token)) return@launch
@@ -203,10 +231,22 @@ class VlcPlayerControl(
     }
 
     /**
-     * Null: this milestone has no way to turn a `TrackRef` back into something another device can
-     * play, so handing a queue off would produce a queue that plays silence on the far side.
+     * The queue we are currently playing, or null when idle.
+     *
+     * Under [lock] to avoid reading an inconsistent state while playQueue is updating. Returns a
+     * snapshot so callers can safely store it for the remote screen without holding [lock].
      */
-    override fun currentQueue(): QueueSnapshot? = null
+    override fun currentQueue(): QueueSnapshot? =
+        synchronized(lock) {
+            if (queue.isEmpty() || index !in queue.indices) return null
+            val status = player.status()
+            QueueSnapshot(
+                queue = queue.toList(),
+                index = index,
+                positionMs = status.time().coerceAtLeast(0L),
+                playing = status.isPlaying(),
+            )
+        }
 
     /**
      * Length of the loaded media, or 0 when nothing is loaded or the length is not yet known.
@@ -234,6 +274,57 @@ class VlcPlayerControl(
         val clamped = percent.coerceIn(0, 100)
         volumeSetting = clamped
         player.audio().setVolume(clamped)
+    }
+
+    /**
+     * Starts the following queue entry when the current one plays to its end.
+     *
+     * A `finished` event can arrive after the user already skipped, by which point libvlc is
+     * playing the new track. Both the queue entry and the position therefore have to agree that
+     * this is an end-of-track before the index moves, or a late event would skip a song the user
+     * never heard.
+     */
+    private fun advanceAfterFinish() {
+        val length = player.status().length()
+        val position = player.status().time()
+        if (length > 0L && position < length - FINISH_TOLERANCE_MS) return
+
+        val next =
+            synchronized(lock) {
+                if (index !in queue.indices) return
+                if (queue[index].id != playingTrackId) return
+                // The end of the last tracked track is the end of the queue, not a wrap-around.
+                if (index >= queue.lastIndex) return
+                index += 1
+                queue[index]
+            }
+        startPlayback(next, positionMs = 0L)
+    }
+
+    /**
+     * Resolves the next queue entry while the current one still plays.
+     *
+     * Resolution is a network round trip, so doing it only when the user presses next is exactly
+     * the delay they notice. The resolver keeps its answers, so this warm-up is what the later
+     * play finds; a failure here is left alone, because the play itself retries and reports then.
+     */
+    private fun prefetchNextAfter(track: TrackRef) {
+        val activeResolver = resolver ?: return
+        val next =
+            synchronized(lock) {
+                if (index !in queue.indices || queue[index].id != track.id) return
+                queue.getOrNull(index + 1)
+            } ?: return
+        if (isDirectMedia(next.id)) return
+        scope.launch {
+            try {
+                activeResolver.resolve(next.id)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                // Prefetching is an optimisation; the real play reports the failure.
+            }
+        }
     }
 
     /**
@@ -265,6 +356,9 @@ class VlcPlayerControl(
     companion object {
         private const val SEEK_POLL_ATTEMPTS = 40
         private const val SEEK_POLL_INTERVAL_MS = 50L
+
+        /** How close to the reported length counts as "played to the end". */
+        private const val FINISH_TOLERANCE_MS = 1_500L
 
         /** What libvlc uses itself, and what the UI should show until it reports a level. */
         const val DEFAULT_VOLUME = 80

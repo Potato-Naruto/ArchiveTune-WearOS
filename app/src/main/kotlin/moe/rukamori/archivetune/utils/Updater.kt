@@ -300,16 +300,26 @@ object Updater {
         // pre-release identifier — and a stable-channel user would see a pre-release popup.
         val nonPreRelease =
             releases.filterNot { preReleaseTagRegex.matches(it.tagName) || it.prerelease }
-        if (nonPreRelease.isEmpty()) return null
+
+        // A release without this device's APK is not an update the updater can install: on GMS
+        // builds downloadUrl is only set when the release carries the matching asset, and the
+        // desktop MSI releases on this repo carry none. Offering one downloads a 404.
+        val installable =
+            if (canDownloadUpdatesDirectly) {
+                nonPreRelease.filter { it.downloadUrl != null }
+            } else {
+                nonPreRelease
+            }
+        if (installable.isEmpty()) return null
 
         val parsed =
-            nonPreRelease.mapNotNull { release ->
+            installable.mapNotNull { release ->
                 parseReleaseSemVerOrNull(release)?.let { version -> version to release }
             }
 
         // Unversioned tags (wearos-release-N): GitHub's list is not in publish order (release 9
         // was listed ahead of 12), so take the most recently published rather than the first.
-        if (parsed.isEmpty()) return nonPreRelease.maxByOrNull { it.publishedAt }
+        if (parsed.isEmpty()) return installable.maxByOrNull { it.publishedAt }
 
         val stable = parsed.filter { it.first.preRelease.isEmpty() }
         val candidates = stable.ifEmpty { parsed }

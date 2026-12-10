@@ -8,6 +8,7 @@
 
 package moe.rukamori.archivetune.desktop.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
@@ -63,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,12 +112,22 @@ private val TRACK_SORT_CHOICES =
         TrackSortKey.Duration to "Duration",
     )
 
+/**
+ * Sort choices inside one playlist.
+ *
+ * "Date added" belongs here and not in [TRACK_SORT_CHOICES]: a playlist keeps its entries in
+ * addition order, while search results have no such order to read.
+ */
+private val PLAYLIST_TRACK_SORT_CHOICES =
+    TRACK_SORT_CHOICES + (TrackSortKey.DateAdded to "Date added")
+
 /** Sort choices for the playlist list; unsorted stays first for the same reason. */
 private val PLAYLIST_SORT_CHOICES =
     listOf(
         PlaylistSortKey.Original to "Original order",
         PlaylistSortKey.Title to "Title",
         PlaylistSortKey.Author to "Author",
+        PlaylistSortKey.DateAdded to "Date added",
     )
 
 /**
@@ -133,6 +147,8 @@ fun DesktopApp(
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
     resolveError: String? = null,
+    /** True while libvlc is still loading: the surface is usable, playback is not yet. */
+    startingEngine: Boolean = false,
     browse: BrowseUiState = BrowseUiState(),
     onQueryChange: (String) -> Unit = {},
     onSearch: () -> Unit = {},
@@ -165,6 +181,9 @@ fun DesktopApp(
     searchSortDescending: Boolean = false,
     onSearchSortChange: (TrackSortKey, Boolean) -> Unit = { _, _ -> },
     compactRows: Boolean = false,
+    devicesLabel: String? = null,
+    devicesRemote: Boolean = false,
+    onOpenDevices: () -> Unit = {},
 ) {
     Row(modifier = Modifier.fillMaxSize()) {
         ArchiveNavigationRail(
@@ -182,6 +201,9 @@ fun DesktopApp(
                 onQueryChange = onQueryChange,
                 onSearch = onSearch,
                 onOpenFiles = onOpenFiles,
+                devicesLabel = devicesLabel,
+                devicesRemote = devicesRemote,
+                onOpenDevices = onOpenDevices,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -236,6 +258,7 @@ fun DesktopApp(
                 state = state,
                 durationMs = durationMs,
                 resolveError = resolveError,
+                startingEngine = startingEngine,
                 volume = volume,
                 onVolumeChange = onVolumeChange,
                 onSeek = onSeek,
@@ -311,6 +334,9 @@ private fun TopBar(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onOpenFiles: () -> Unit,
+    devicesLabel: String?,
+    devicesRemote: Boolean,
+    onOpenDevices: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
@@ -334,6 +360,47 @@ private fun TopBar(
             Icon(Icons.Rounded.FolderOpen, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text("Open files…")
+        }
+        Spacer(Modifier.width(4.dp))
+        // One control states the routing and opens the picker: a separate "Play on" button next to
+        // a state chip made the header say both things at once.
+        Row(
+            modifier =
+                Modifier
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (devicesRemote) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                    ).clickable(onClick = onOpenDevices)
+                    .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.Devices,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint =
+                    if (devicesRemote) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = devicesLabel ?: "Play on",
+                style = MaterialTheme.typography.labelLarge,
+                color =
+                    if (devicesRemote) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+            )
         }
     }
 }
@@ -719,7 +786,7 @@ private fun PlaylistDetailContent(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SortMenu(
                         selected = trackSort,
-                        choices = TRACK_SORT_CHOICES,
+                        choices = PLAYLIST_TRACK_SORT_CHOICES,
                         descending = trackSortDescending,
                         canReverse = trackSort != TrackSortKey.Original,
                         onSelected = { onTrackSortChange(it, trackSortDescending) },
@@ -871,6 +938,7 @@ private fun NowPlayingBar(
     state: DeviceState?,
     durationMs: Long,
     resolveError: String?,
+    startingEngine: Boolean,
     volume: Int,
     onVolumeChange: (Int) -> Unit,
     onSeek: (Long) -> Unit,
@@ -886,7 +954,9 @@ private fun NowPlayingBar(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = state?.track?.title ?: "Nothing playing",
+                        text =
+                            state?.track?.title
+                                ?: if (startingEngine) "Starting the audio engine…" else "Nothing playing",
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -913,6 +983,7 @@ private fun NowPlayingBar(
                 }
                 TransportButtons(
                     playing = playing,
+                    enabled = !startingEngine,
                     onPrevious = onPrevious,
                     onNext = onNext,
                     onPlayPause = onPlayPause,
@@ -964,6 +1035,7 @@ private fun NowPlayingBar(
 @Composable
 private fun TransportButtons(
     playing: Boolean,
+    enabled: Boolean,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
@@ -972,16 +1044,16 @@ private fun TransportButtons(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        IconButton(onClick = onPrevious) {
+        IconButton(onClick = onPrevious, enabled = enabled) {
             Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
         }
-        FilledIconButton(onClick = onPlayPause, modifier = Modifier.size(48.dp)) {
+        FilledIconButton(onClick = onPlayPause, enabled = enabled, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 contentDescription = if (playing) "Pause" else "Play",
             )
         }
-        IconButton(onClick = onNext) {
+        IconButton(onClick = onNext, enabled = enabled) {
             Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
         }
     }

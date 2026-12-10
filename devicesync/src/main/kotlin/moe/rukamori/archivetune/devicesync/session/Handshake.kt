@@ -281,7 +281,16 @@ class Handshake(
     }
 
     companion object {
-        const val HANDSHAKE_TIMEOUT_MS = 30_000L
+        /**
+         * Covers the whole conversation, the human step included.
+         *
+         * A cap shorter than the pairing prompt is what broke first-time pairing: the responder
+         * abandoned the session while the person was still typing the code, and the initiator
+         * (which is blocked on a socket read and cannot be interrupted) then reported a timeout
+         * for a prompt that had already been answered. Both callers give the prompt 120 s, so the
+         * deadline has to outlast it; the pinned-peer path never waits here at all.
+         */
+        const val HANDSHAKE_TIMEOUT_MS = 150_000L
         const val NONCE_BYTES = 32
         const val MAX_DEVICE_ID_CHARS = 64
         const val MAX_DEVICE_NAME_CHARS = 64

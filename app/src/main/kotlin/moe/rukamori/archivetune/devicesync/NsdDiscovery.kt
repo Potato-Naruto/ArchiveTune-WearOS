@@ -11,6 +11,8 @@ package moe.rukamori.archivetune.devicesync
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Handler
+import android.os.Looper
 import timber.log.Timber
 
 /**
@@ -38,6 +40,18 @@ class NsdDiscovery(
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
     private val resolveLock = Any()
+
+    /**
+     * Failed resolves per service name, and the handler that spaces the retries.
+     *
+     * Android drops a service from its own cache after a resolve failure and will not answer for
+     * it again until the peer re-announces, which on a quiet network can be minutes away. One
+     * unlucky resolve therefore used to hide the other device for the rest of the session: the
+     * picker showed a paired peer as an untappable "Offline" row, which reads as "this phone
+     * cannot switch to that computer". Retrying the same service is what closes that gap.
+     */
+    private val resolveFailures = HashMap<String, Int>()
+    private val retryHandler = Handler(Looper.getMainLooper())
 
     fun register(
         serviceName: String,
@@ -80,6 +94,7 @@ class NsdDiscovery(
         onFound: (NsdServiceInfo) -> Unit,
         onLost: (String) -> Unit,
         onFailure: (String) -> Unit,
+        onUnresolved: (String) -> Unit = {},
     ) {
         if (discoveryListener != null) return
         val listener =
@@ -90,7 +105,7 @@ class NsdDiscovery(
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (!serviceInfo.serviceType.contains(TYPE_LABEL)) return
-                    enqueueResolve(serviceInfo, onFound)
+                    enqueueResolve(serviceInfo, onFound, onUnresolved)
                 }
 
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
@@ -133,8 +148,10 @@ class NsdDiscovery(
         }
         registrationListener = null
 
+        retryHandler.removeCallbacksAndMessages(null)
         synchronized(resolveLock) {
             resolveQueue.clear()
+            resolveFailures.clear()
             resolving = false
         }
     }
@@ -142,7 +159,11 @@ class NsdDiscovery(
     private fun enqueueResolve(
         serviceInfo: NsdServiceInfo,
         onFound: (NsdServiceInfo) -> Unit,
+        onUnresolved: (String) -> Unit,
     ) {
+        // A retry can outlive stop() by a second; resolving then would call into a torn-down
+        // NsdManager and leak a listener nobody can unregister.
+        if (discoveryListener == null) return
         val shouldStart =
             synchronized(resolveLock) {
                 resolveQueue.addLast(serviceInfo)
@@ -153,10 +174,13 @@ class NsdDiscovery(
                     true
                 }
             }
-        if (shouldStart) resolveNext(onFound)
+        if (shouldStart) resolveNext(onFound, onUnresolved)
     }
 
-    private fun resolveNext(onFound: (NsdServiceInfo) -> Unit) {
+    private fun resolveNext(
+        onFound: (NsdServiceInfo) -> Unit,
+        onUnresolved: (String) -> Unit,
+    ) {
         val next =
             synchronized(resolveLock) {
                 resolveQueue.removeFirstOrNull().also { if (it == null) resolving = false }
@@ -171,18 +195,49 @@ class NsdDiscovery(
                         errorCode: Int,
                     ) {
                         Timber.tag(TAG).d("Resolve failed for %s: %d", serviceInfo.serviceName, errorCode)
-                        resolveNext(onFound)
+                        retryOrReport(serviceInfo, onFound, onUnresolved)
                     }
 
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        synchronized(resolveLock) { resolveFailures.remove(serviceInfo.serviceName) }
                         onFound(serviceInfo)
-                        resolveNext(onFound)
+                        resolveNext(onFound, onUnresolved)
                     }
                 },
             )
         }.onFailure {
             Timber.tag(TAG).d(it, "Could not request resolve")
-            resolveNext(onFound)
+            resolveNext(onFound, onUnresolved)
+        }
+    }
+
+    /**
+     * Re-queues the failed service a couple of times before saying so out loud.
+     *
+     * A single failure is routine (Android answers FAILURE_ALREADY_ACTIVE when a query is still in
+     * flight), so it must not reach the user; a service that fails every attempt is the case worth
+     * reporting, because it is otherwise indistinguishable from a device that is not there.
+     */
+    private fun retryOrReport(
+        serviceInfo: NsdServiceInfo,
+        onFound: (NsdServiceInfo) -> Unit,
+        onUnresolved: (String) -> Unit,
+    ) {
+        val attempts =
+            synchronized(resolveLock) {
+                val next = (resolveFailures[serviceInfo.serviceName] ?: 0) + 1
+                resolveFailures[serviceInfo.serviceName] = next
+                next
+            }
+        if (attempts < MAX_RESOLVE_ATTEMPTS) {
+            retryHandler.postDelayed(
+                { enqueueResolve(serviceInfo, onFound, onUnresolved) },
+                RESOLVE_RETRY_DELAY_MS,
+            )
+        } else {
+            synchronized(resolveLock) { resolveFailures.remove(serviceInfo.serviceName) }
+            onUnresolved(serviceInfo.serviceName)
+            resolveNext(onFound, onUnresolved)
         }
     }
 
@@ -190,5 +245,8 @@ class NsdDiscovery(
         const val SERVICE_TYPE = "_archivetune._tcp."
         private const val TYPE_LABEL = "_archivetune._tcp"
         private const val TAG = "NsdDiscovery"
+
+        private const val MAX_RESOLVE_ATTEMPTS = 3
+        private const val RESOLVE_RETRY_DELAY_MS = 1_500L
     }
 }

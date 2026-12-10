@@ -71,9 +71,43 @@ class SortingTest {
     }
 
     @Test
+    fun `date added orders by first sighting and keeps unstamped playlists last`() {
+        val stamped =
+            listOf(
+                PlaylistSummary("old", "Old", null, null, null, addedAtMs = 100),
+                PlaylistSummary("new", "New", null, null, null, addedAtMs = 300),
+                PlaylistSummary("never", "Never", null, null, null),
+                PlaylistSummary("mid", "Mid", null, null, null, addedAtMs = 200),
+            )
+
+        assertEquals(
+            listOf("old", "mid", "new", "never"),
+            stamped.sortedFor(PlaylistSortKey.DateAdded).map { it.id },
+        )
+        assertEquals(
+            listOf("new", "mid", "old", "never"),
+            stamped.sortedFor(PlaylistSortKey.DateAdded, descending = true).map { it.id },
+        )
+    }
+
+    @Test
+    fun `date added reads playlist order backwards when descending`() {
+        assertEquals(
+            listOf("1", "2", "3", "4"),
+            tracks.sortedFor(TrackSortKey.DateAdded).map { it.id },
+        )
+        assertEquals(
+            listOf("4", "3", "2", "1"),
+            tracks.sortedFor(TrackSortKey.DateAdded, descending = true).map { it.id },
+        )
+    }
+
+    @Test
     fun `unknown stored keys fall back to original`() {
         assertEquals(TrackSortKey.Original, TrackSortKey.fromStorage("sideways"))
         assertEquals(PlaylistSortKey.Original, PlaylistSortKey.fromStorage(null))
         assertEquals(TrackSortKey.Title, TrackSortKey.fromStorage("TITLE"))
+        assertEquals(PlaylistSortKey.DateAdded, PlaylistSortKey.fromStorage("date-added"))
+        assertEquals(TrackSortKey.DateAdded, TrackSortKey.fromStorage("date-added"))
     }
 }

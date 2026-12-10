@@ -60,6 +60,23 @@ const val ACTION_PULL = "pull"
 /** Play the queue entry at `cmd.index` without replacing the queue. */
 const val ACTION_PLAY_INDEX = "play_index"
 
+/**
+ * Replace the player's queue with `cmd.queue` and start `cmd.index`.
+ *
+ * Sent by the controlling device when the user picks something that is not in the player's mirror
+ * (a search result, a playlist row): the device making sound is where it should play. A peer that
+ * does not know the action answers `unknown action`, which leaves the session usable.
+ */
+const val ACTION_PLAY_QUEUE = "play_queue"
+
+/**
+ * Ask the player to send its queue again, without taking playback back.
+ *
+ * The controller already receives a snapshot every few heartbeats; this is the manual catch-up for
+ * a mirror that drifted and is the only frame here that changes nothing on the receiving side.
+ */
+const val ACTION_SYNC_QUEUE = "sync_queue"
+
 const val ERROR_AUTH_FAILED = "auth_failed"
 const val ERROR_APPROVAL_REQUIRED = "approval_required"
 const val ERROR_APPROVAL_TIMEOUT = "approval_timeout"

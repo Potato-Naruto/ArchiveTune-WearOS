@@ -69,6 +69,14 @@ data class State(
     val queueStart: Int? = null,
     val queueTotal: Int? = null,
     val queueVersion: Int? = null,
+    /**
+     * When true the receiver must *adopt* the snapshot instead of mirroring it.
+     *
+     * Optional, so a v1 peer that has never seen it either ignores the flag or treats the frame
+     * as the heartbeat it is otherwise shaped like. See [PROTOCOL_VERSION]'s rule for why this
+     * does not bump the version.
+     */
+    val queueSet: Boolean? = null,
 ) : DeviceMessage
 
 @Serializable
@@ -78,6 +86,13 @@ data class Cmd(
     val action: String,
     val positionMs: Long? = null,
     val index: Int? = null,
+    /**
+     * The queue for a `play_queue` command, else absent.
+     *
+     * Optional like every other later field: a peer that predates it ignores the field, and its
+     * answer to the unknown action is an error frame, not a broken session.
+     */
+    val queue: List<TrackRef>? = null,
 ) : DeviceMessage
 
 @Serializable

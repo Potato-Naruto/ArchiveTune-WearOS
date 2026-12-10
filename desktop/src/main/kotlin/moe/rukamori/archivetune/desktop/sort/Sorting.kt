@@ -23,6 +23,7 @@ enum class TrackSortKey(val storageKey: String) {
     Title("title"),
     Artist("artist"),
     Duration("duration"),
+    DateAdded("date-added"),
     ;
 
     companion object {
@@ -37,6 +38,7 @@ enum class PlaylistSortKey(val storageKey: String) {
     Original("original"),
     Title("title"),
     Author("author"),
+    DateAdded("date-added"),
     ;
 
     companion object {
@@ -58,6 +60,7 @@ fun List<TrackRef>.sortedFor(key: TrackSortKey, descending: Boolean = false): Li
         TrackSortKey.Title -> sortedByText(descending) { it.title }
         TrackSortKey.Artist -> sortedByText(descending) { it.artist.ifBlank { null } }
         TrackSortKey.Duration -> sortedByDuration(descending)
+        TrackSortKey.DateAdded -> sortedByAdditionOrder(descending)
     }
 
 /** A sorted *copy*, except for [PlaylistSortKey.Original], which hands back the receiver itself. */
@@ -69,7 +72,21 @@ fun List<PlaylistSummary>.sortedFor(
         PlaylistSortKey.Original -> this
         PlaylistSortKey.Title -> sortedByText(descending) { it.title }
         PlaylistSortKey.Author -> sortedByText(descending) { it.author?.ifBlank { null } }
+        PlaylistSortKey.DateAdded -> sortedByAdded(descending)
     }
+
+/**
+ * First-seen order, with playlists that have no stamp last.
+ *
+ * The library endpoint returns no dates, so the desktop records when it first saw a playlist (see
+ * `AccountController`). A playlist carried over from before that stamp existed is not "the oldest":
+ * guessing zero would put the whole legacy library ahead of everything the user adds later.
+ */
+private fun List<PlaylistSummary>.sortedByAdded(descending: Boolean): List<PlaylistSummary> {
+    val (known, unknown) = partition { it.addedAtMs > 0 }
+    val comparator = compareBy<PlaylistSummary> { it.addedAtMs }
+    return known.sortedWith(if (descending) comparator.reversed() else comparator) + unknown
+}
 
 /**
  * Case-insensitive text order, with rows that have no text always after the rows that do.
@@ -89,6 +106,17 @@ private fun <T> List<T>.sortedByText(
         }
     return known.sortedWith(if (descending) comparator.reversed() else comparator) + unknown
 }
+
+/**
+ * Playlist order, reversed when descending.
+ *
+ * `TrackRef` carries no date, and a playlist page carries none either: YouTube Music lists entries
+ * in the order it keeps them, which is the order they were added unless the user arranged the
+ * playlist by hand. Sorting by a timestamp we do not have would be an invention shown as a fact,
+ * so this column is that position read forwards (oldest first) or backwards (newest first).
+ */
+private fun List<TrackRef>.sortedByAdditionOrder(descending: Boolean): List<TrackRef> =
+    if (descending) asReversed() else this
 
 /**
  * Numeric duration order, with unknown durations (`0`, or anything negative) always last.

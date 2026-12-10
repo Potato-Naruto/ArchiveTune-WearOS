@@ -155,14 +155,17 @@ initiator                                   responder
 ```
 
 Both sides sign a nonce they generated themselves and received from the other side, so neither can
-be impersonated by replay. The whole handshake runs under `HANDSHAKE_TIMEOUT_MS = 30 s`.
+be impersonated by replay. The whole handshake runs under `HANDSHAKE_TIMEOUT_MS = 150 s`,
+because the `challenge → approve` leg is waited out by a person reading a code off one screen and
+typing it into the other; both clients give that prompt 120 s, so a shorter cap abandoned pairing
+mid-prompt and read as a timeout to the initiator.
 
 ### Rejection codes
 
 | Code | Meaning |
 |---|---|
 | `auth_failed` | Different account (unpinned), wrong code, failed signature, or pairing denied. |
-| `approval_timeout` | Handshake exceeded 30 s, or the device hit the 5-failure cap. |
+| `approval_timeout` | Handshake exceeded 150 s, or the device hit the 5-failure cap. |
 | `approval_required` | Reserved for the approval-required path. |
 | `protocol_unsupported` | Unknown version/type, malformed hello, nonce or signature. |
 | `transfer_rejected` | Queue empty, index out of range, above the 500-track cap, or no ack in 5 s. |

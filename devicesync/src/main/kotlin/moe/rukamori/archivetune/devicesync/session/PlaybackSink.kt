@@ -30,9 +30,11 @@ data class DeviceState(
  * engine to this; the desktop maps it onto its mpv controller, Android onto `PlayerConnection`
  * plus `ImmersivePlayerRepository`.
  *
- * Deliberately no volume, no queue editing, no "next up" reordering: a remote peer that can
- * restructure the queue is a remote peer that can delete the user's shuffle. Transfer and the
- * five transport actions are the whole contract (see the spec's non-goals).
+ * Deliberately no volume and no fine-grained queue surgery: no deleting a single row, no remote
+ * reordering, nothing that quietly rewrites a shuffle. A peer may *replace* the whole queue — an
+ * edit made on the device the user is looking at — and [play] already is that operation, keeping
+ * the current track where it survived the edit. Transfer, the five transport actions and that
+ * one whole-list replace are the contract (see the spec's non-goals).
  */
 interface PlaybackSink {
     /**

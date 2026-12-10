@@ -137,6 +137,8 @@ hilt-navigation = { module = "androidx.hilt:hilt-navigation-compose", version.re
 datastore = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 work-runtime = { module = "androidx.work:work-runtime-ktx", version.ref = "workManager" }
 
+jmdns = { module = "org.jmdns:jmdns", version = "3.6.2" }
+
 compose-runtime = { module = "androidx.compose.runtime:runtime", version.ref = "compose" }
 compose-foundation = { module = "androidx.compose.foundation:foundation", version.ref = "compose" }
 compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }

@@ -57,6 +57,7 @@ data class DesktopSettings(
     @SerialName("sort_tracks_desc") val trackSortDescending: Boolean = false,
     @SerialName("sort_search") val searchSort: String = "original",
     @SerialName("sort_search_desc") val searchSortDescending: Boolean = false,
+    @SerialName("playlist_added_at") val playlistAddedAt: Map<String, Long> = emptyMap(),
 )
 
 /**

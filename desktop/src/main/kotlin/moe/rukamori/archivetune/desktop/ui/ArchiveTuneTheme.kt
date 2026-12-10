@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamicColorScheme
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The same seed the phone app uses (`DefaultThemeColor` in `ui/theme/Theme.kt`).
@@ -71,6 +72,34 @@ enum class ThemeMode {
 fun archiveTuneColorScheme(
     isDark: Boolean,
     seed: Color = DefaultThemeColor,
+): ColorScheme =
+    generatedSchemes.getOrPut(SchemeKey(seed.value, isDark)) {
+        buildColorScheme(isDark, seed)
+    }
+
+/**
+ * Generates and remembers the schemes for both modes, for [seed].
+ *
+ * A palette is a pure function of its seed but costs about a tenth of a second to compute, and it
+ * is needed during the very first frame. `main()` calls this on its own thread while Compose is
+ * still starting up, so the window's first composition finds the result already there.
+ */
+fun prefetchColorScheme(seed: Color = DefaultThemeColor) {
+    generatedSchemes.getOrPut(SchemeKey(seed.value, dark = false)) { buildColorScheme(false, seed) }
+    generatedSchemes.getOrPut(SchemeKey(seed.value, dark = true)) { buildColorScheme(true, seed) }
+}
+
+/** Keyed by mode and seed, so a theme change regenerates once and a relaunch does not at all. */
+private data class SchemeKey(
+    val seed: ULong,
+    val dark: Boolean,
+)
+
+private val generatedSchemes = ConcurrentHashMap<SchemeKey, ColorScheme>()
+
+private fun buildColorScheme(
+    isDark: Boolean,
+    seed: Color,
 ): ColorScheme =
     runCatching {
         dynamicColorScheme(

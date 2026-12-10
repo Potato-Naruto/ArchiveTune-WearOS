@@ -76,10 +76,16 @@ data class LibraryState(
 class AccountController(
     private val store: DesktopAccountStore,
     private val scope: CoroutineScope,
-    private val oauth: YtmDeviceOAuth = YtmDeviceOAuth(store),
     private val library: LibraryRepository = LibraryRepository(),
-    private val browserLogin: BrowserLogin = BrowserLogin(),
+    // Both are built on first use. Each one owns an OkHttpClient, and constructing them here cost
+    // a few hundred milliseconds of the first frame — before the window exists — for screens the
+    // user may never open.
+    oauthProvider: () -> YtmDeviceOAuth = { YtmDeviceOAuth(store) },
+    browserLoginProvider: () -> BrowserLogin = { BrowserLogin() },
 ) {
+    private val oauth: YtmDeviceOAuth by lazy(oauthProvider)
+
+    private val browserLogin: BrowserLogin by lazy(browserLoginProvider)
     var account: AccountState by mutableStateOf(AccountState.SignedOut)
         private set
 
@@ -99,7 +105,12 @@ class AccountController(
      */
     private var accountBeforeBrowserLogin: AccountState.SignedIn? = null
 
-    /** Applies any saved session at startup. Safe to call once; repeated calls are idempotent. */
+    /**
+     * Applies any saved session at startup. Safe to call once; repeated calls are idempotent.
+     *
+     * Call it off the UI thread: the cookie path sets the shared InnerTube client up, which loads
+     * that class tree for the first time.
+     */
     fun restore() {
         val session = store.loadSession()
         if (!session.isSignedIn) {
@@ -378,7 +389,7 @@ class AccountController(
             val result = library.playlists()
             libraryState =
                 result.fold(
-                    onSuccess = { LibraryState(loading = false, playlists = it) },
+                    onSuccess = { LibraryState(loading = false, playlists = stampAddedDates(it)) },
                     onFailure = { failure ->
                         LibraryState(
                             loading = false,
@@ -392,5 +403,21 @@ class AccountController(
     fun updateSettings(settings: DesktopSettings) {
         this.settings = settings
         store.saveSettings(settings)
+    }
+
+    /**
+     * Fills in when each playlist was first seen here, and remembers it in settings.
+     *
+     * The library browse has no dates, so "date added" can only mean the first sighting — the same
+     * thing the phone's database records. Entries for playlists that left the library are dropped
+     * so the file does not grow without bound; a playlist the user removes and saves again is
+     * legitimately new.
+     */
+    private fun stampAddedDates(playlists: List<PlaylistSummary>): List<PlaylistSummary> {
+        val known = settings.playlistAddedAt
+        val now = System.currentTimeMillis()
+        val next = playlists.associate { it.id to (known[it.id] ?: now) }
+        if (next != known) updateSettings(settings.copy(playlistAddedAt = next))
+        return playlists.map { it.copy(addedAtMs = next[it.id] ?: 0L) }
     }
 }

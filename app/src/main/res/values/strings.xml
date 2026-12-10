@@ -1857,4 +1857,20 @@
     <string name="devices_playing_there">Playing there</string>
     <string name="devices_discovery_error">Device discovery unavailable: %1$s</string>
     <string name="devices_transfer_failed">Could not switch playback: %1$s</string>
+    <string name="devices_connecting">Connecting to that device…</string>
+    <string name="devices_playing_on">Playing on %1$s</string>
+    <string name="devices_remote_idle">Nothing playing on that device</string>
+    <string name="devices_remote_queue">Queue on that device (%1$d)</string>
+    <string name="devices_another_device">another device</string>
+    <string name="devices_reclaim_failed">Could not take playback back from that device.</string>
+    <string name="devices_local_network_needed">Local network access is off. Allow nearby devices access so this phone can be found on your network.</string>
+    <string name="devices_unreachable">Could not reach %1$s at %2$s:%3$d.</string>
+    <string name="devices_unreachable_silent">%1$s did not answer at %2$s:%3$d. The sync log below lists every address that was tried; if that is the current one, something between the two devices is dropping the connection.</string>
+    <string name="devices_unreachable_refused">%1$s refused the connection at %2$s:%3$d. Open ArchiveTune there, or close and reopen its Play on screen.</string>
+    <string name="devices_unresolved">found %1$s on the network but could not resolve its address. Open ArchiveTune on that device and try again.</string>
+    <string name="devices_log_show">Sync log (%1$d)</string>
+    <string name="devices_log_hide">Hide sync log (%1$d)</string>
+    <string name="devices_log_copy">Copy</string>
+    <string name="devices_log_clear">Clear</string>
+    <string name="devices_log_empty">Nothing logged yet.</string>
 </resources>

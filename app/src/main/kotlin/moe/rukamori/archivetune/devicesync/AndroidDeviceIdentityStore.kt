@@ -10,6 +10,7 @@ package moe.rukamori.archivetune.devicesync
 
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -47,6 +48,9 @@ class AndroidDeviceIdentityStore @Inject constructor(
     @Volatile
     private var cached: Identity? = null
 
+    @Volatile
+    private var cachedName: String? = null
+
     @Synchronized
     fun identity(): Identity =
         cached ?: loadOrCreate().also { cached = it }
@@ -60,7 +64,27 @@ class AndroidDeviceIdentityStore @Inject constructor(
         return generated
     }
 
-    fun deviceName(): String = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android device"
+    /**
+     * The name a person recognises, not the model SKU.
+     *
+     * Android keeps the user's own device name in Settings ("Aravi's Pixel"); reporting
+     * `Build.MODEL` instead put strings like `SM-S918B` in the other device's picker. The
+     * Bluetooth name carries the same value on most ROMs, so it is the second choice.
+     */
+    fun deviceName(): String = cachedName ?: resolveDeviceName().also { cachedName = it }
+
+    private fun resolveDeviceName(): String {
+        val global =
+            runCatching {
+                Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+            }.getOrNull()
+        val bluetooth =
+            runCatching {
+                Settings.Secure.getString(context.contentResolver, "bluetooth_name")
+            }.getOrNull()
+        val name = listOf(global, bluetooth, Build.MODEL).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+        return name.trim().ifBlank { "Android device" }
+    }
 
     private fun loadOrCreate(): Identity {
         prefs.getString(KEY_SEED, null)?.let { stored ->
