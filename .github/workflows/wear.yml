@@ -24,6 +24,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: true
+          # The version code is the commit count, so the full history has to be present.
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The watch APK has to report the same version as the phone build it ships beside;
+          # without these overrides the manifest keeps the module's fallback (15.0.0 / 1500).
+          BASE_VERSION="$(grep -oP 'baseVersionName\s*=\s*"\K[^"]+' app/build.gradle.kts || true)"
+          if [ -z "$BASE_VERSION" ]; then
+            echo "::error::could not read baseVersionName from app/build.gradle.kts"
+            exit 1
+          fi
+          TAG="${{ inputs.release_tag }}"
+          if [[ "$TAG" =~ ^v[0-9] ]]; then
+            VERSION_NAME="${TAG#v}"
+          else
+            VERSION_NAME="$BASE_VERSION"
+          fi
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Verify signing secrets
         shell: bash
@@ -73,6 +96,8 @@ jobs:
       - name: Build and sign
         shell: bash
         env:
+          VERSION_NAME_OVERRIDE: ${{ steps.version.outputs.name }}
+          VERSION_CODE_OVERRIDE: ${{ steps.version.outputs.code }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS_NEW }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD_NEW }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD_NEW }}
