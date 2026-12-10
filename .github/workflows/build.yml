@@ -55,6 +55,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: true
+          # Needed for the commit count below; a shallow clone reports 1.
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -103,6 +105,16 @@ jobs:
             echo "value=" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Resolve version code
+        id: version_code
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same rule as release.yml. Without it the artifact falls back to the committed base
+          # versionCode and is rejected as a downgrade on any device that already runs a
+          # release, so these APKs could not be installed for testing.
+          echo "value=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Build Release APK
         shell: bash
         # Simplified: the previous armeabi/x86 branch (which piped gradle
@@ -117,6 +129,7 @@ jobs:
         env:
           PULL_REQUEST: 'false'
           GITHUB_EVENT_NAME: ${{ github.event_name }}
+          VERSION_CODE_OVERRIDE: ${{ steps.version_code.outputs.value }}
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
           NIGHTLY_BUILD_HASH: ${{ steps.build_hash.outputs.value }}
