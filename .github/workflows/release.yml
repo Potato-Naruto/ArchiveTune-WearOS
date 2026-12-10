@@ -588,8 +588,28 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
         run: |
-          MOBILE_UNIVERSAL_APK=$(find downloaded_artifacts/app-gms-mobile-universal-release -name "*.apk" | head -n 1)
-          OTHER_APKS=$(find downloaded_artifacts -path "*/app-*-release/*.apk" ! -path "*/app-gms-mobile-universal-release/*")
+          # The in-app updater looks these exact names up in the release assets
+          # (Updater.stableReleaseArtifactName): one universal phone APK per distribution,
+          # named for the release rather than for the Gradle variant. Publishing only the raw
+          # `app-<dist>-mobile-universal-release.apk` names left stable releases invisible to
+          # the updater, which then kept offering an older release or nothing at all.
+          mkdir -p upload
+          for DIST in gms foss; do
+            UNIVERSAL_APK=$(find downloaded_artifacts -path "*/app-${DIST}-mobile-universal-release/*.apk" | head -n 1)
+            if [ -z "${UNIVERSAL_APK:-}" ]; then
+              echo "::error::missing ${DIST} universal phone APK"
+              exit 1
+            fi
+            cp "$UNIVERSAL_APK" "upload/ArchiveTune-phone-${DIST}-universal-release.apk"
+          done
+          # Every other variant keeps its Gradle name; only the phone APKs are looked up by name.
+          while IFS= read -r APK; do
+            if [ -n "$APK" ]; then
+              cp "$APK" upload/
+            fi
+          done < <(find downloaded_artifacts -path "*/app-*-release/*.apk" \
+            ! -path "*/app-gms-mobile-universal-release/*" \
+            ! -path "*/app-foss-mobile-universal-release/*")
 
           # Release notes are ONLY the generated changelog.
           #
@@ -653,5 +673,4 @@ jobs:
             --target "${{ github.sha }}" \
             --title "${{ needs.check-version.outputs.new_version }}" \
             --notes-file release_notes.md \
-            "$MOBILE_UNIVERSAL_APK" \
-            $OTHER_APKS
+            upload/*
