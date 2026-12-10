@@ -297,12 +297,16 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_NEW: ${{ secrets.KEYSTORE_NEW }}
+          KEY_ALIAS_NEW: ${{ secrets.KEY_ALIAS_NEW }}
+          KEYSTORE_PASSWORD_NEW: ${{ secrets.KEYSTORE_PASSWORD_NEW }}
+          KEY_PASSWORD_NEW: ${{ secrets.KEY_PASSWORD_NEW }}
         run: |
           set -euo pipefail
           missing=0
-          for var in KEYSTORE KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD; do
+          for var in KEYSTORE KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD KEYSTORE_NEW KEY_ALIAS_NEW KEYSTORE_PASSWORD_NEW KEY_PASSWORD_NEW; do
             if [ -z "${!var:-}" ]; then
-              echo "::error::Missing required secret $var for Canary signing. Configure KEYSTORE, KEY_ALIAS, KEYSTORE_PASSWORD, and KEY_PASSWORD as GitHub Actions secrets. The committed debug keystore fallback was removed."
+              echo "::error::Missing required secret $var. Signing needs the historical key (KEYSTORE/KEY_ALIAS/KEYSTORE_PASSWORD/KEY_PASSWORD) for v1/v2 and the current key (KEYSTORE_NEW/KEY_ALIAS_NEW/KEYSTORE_PASSWORD_NEW/KEY_PASSWORD_NEW) for v3."
               missing=1
             fi
           done
@@ -311,15 +315,26 @@ jobs:
           fi
           echo "Canary signing secrets present."
 
-      - name: Sign APK (release keystore)
-        uses: ilharp/sign-android-release@v2.0.0
-        with:
-          releaseDir: ${{ steps.release_dir.outputs.release_dir }}/
-          signingKey: ${{ secrets.KEYSTORE }}
-          keyAlias: ${{ secrets.KEY_ALIAS }}
-          keyStorePassword: ${{ secrets.KEYSTORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD }}
-          buildToolsVersion: 35.0.0
+      - name: Sign APK (release keystore, rotated)
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_NEW: ${{ secrets.KEYSTORE_NEW }}
+          KEY_ALIAS_NEW: ${{ secrets.KEY_ALIAS_NEW }}
+          KEYSTORE_PASSWORD_NEW: ${{ secrets.KEYSTORE_PASSWORD_NEW }}
+          KEY_PASSWORD_NEW: ${{ secrets.KEY_PASSWORD_NEW }}
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="${{ steps.release_dir.outputs.release_dir }}"
+          APK="$(find "$RELEASE_DIR" -maxdepth 1 -type f -name '*.apk' ! -name '*-signed.apk' | head -n 1)"
+          if [ -z "$APK" ]; then
+            echo "::error::no release APK in $RELEASE_DIR"
+            exit 1
+          fi
+          bash .github/signing/sign-release-apk.sh "$APK" "${APK%.apk}-signed.apk"
 
       - name: Move and rename APK
         shell: bash
