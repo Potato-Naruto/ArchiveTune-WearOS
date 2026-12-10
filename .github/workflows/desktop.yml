@@ -15,6 +15,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The lyrics modules live in a submodule and settings.gradle.kts includes them, so the
+          # build cannot configure without it (Gradle 9 rejects a project with no directory).
+          submodules: true
 
       - name: Setup Java
         uses: actions/setup-java@v4
