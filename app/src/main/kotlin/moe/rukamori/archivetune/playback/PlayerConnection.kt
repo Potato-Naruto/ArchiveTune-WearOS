@@ -372,6 +372,25 @@ class PlayerConnection(
     }
 
     /**
+     * Plays [queue] here even while a peer is the player.
+     *
+     * Used to apply what a peer hands over (and by Listen Together, which syncs through the local
+     * player) — routing those would send the queue back to the device that produced it.
+     */
+    fun playQueueLocally(queue: Queue) {
+        service.playQueue(queue, allowDeviceRouting = false)
+    }
+
+    /** Holds the process open while a peer plays, so its session can still answer. */
+    fun holdSyncSession() {
+        service.holdSyncSession()
+    }
+
+    fun releaseSyncSession() {
+        service.releaseSyncSession()
+    }
+
+    /**
      * Plays one shelf's [songs] as a queue starting at the tapped song, so Next walks that
      * shelf in order rather than starting a per-song radio.
      */
@@ -405,6 +424,19 @@ class PlayerConnection(
 
     fun moveQueueItemToNext(mediaItemIndex: Int) {
         service.moveQueueItemToNext(mediaItemIndex)
+    }
+
+    /** Removes a queue row here, or on the peer that is playing. */
+    fun removeQueueItem(mediaItemIndex: Int) {
+        service.removeQueueItem(mediaItemIndex)
+    }
+
+    /** Reorders a queue row here, or on the peer that is playing. */
+    fun moveQueueItem(
+        from: Int,
+        to: Int,
+    ) {
+        service.moveQueueItem(from, to)
     }
 
     fun addToQueue(item: MediaItem) = addToQueue(listOf(item))

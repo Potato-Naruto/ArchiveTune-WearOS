@@ -262,7 +262,7 @@ fun AppleMusicQueueSheet(
                 if (sourceIndex != destinationIndex) {
                     justCommittedDragUid = completedDrag.draggedItemUid
                     if (!shuffleModeEnabled) {
-                        playerConnection.player.moveMediaItem(sourceIndex, destinationIndex)
+                        playerConnection.moveQueueItem(sourceIndex, destinationIndex)
                     } else {
                         localPlayer.setShuffleOrder(
                             DefaultShuffleOrder(
@@ -458,7 +458,7 @@ fun AppleMusicQueueSheet(
                             (dv == SwipeToDismissBoxValue.StartToEnd || dv == SwipeToDismissBoxValue.EndToStart)
                         ) {
                             processedDismiss = true
-                            playerConnection.player.removeMediaItem(window.firstPeriodIndex)
+                            playerConnection.removeQueueItem(window.firstPeriodIndex)
                         }
                         if (dv == SwipeToDismissBoxValue.Settled) {
                             processedDismiss = false

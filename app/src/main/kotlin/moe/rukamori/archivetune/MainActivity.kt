@@ -303,6 +303,7 @@ import moe.rukamori.archivetune.playback.DownloadUtil
 import moe.rukamori.archivetune.playback.MusicService
 import moe.rukamori.archivetune.playback.MusicService.MusicBinder
 import moe.rukamori.archivetune.playback.PlayerConnection
+import moe.rukamori.archivetune.playback.PlayerConnectionHolder
 import moe.rukamori.archivetune.playback.queues.ListQueue
 import moe.rukamori.archivetune.playback.queues.Queue
 import moe.rukamori.archivetune.playback.queues.YouTubeQueue
@@ -380,6 +381,8 @@ import moe.rukamori.archivetune.listentogether.ListenTogetherManager
 import moe.rukamori.archivetune.utils.isLowRamDevice
 import moe.rukamori.archivetune.utils.isLocalMediaId
 import moe.rukamori.archivetune.utils.isLowRamDevice
+import moe.rukamori.archivetune.ui.devicesync.DeviceSyncDialogs
+import moe.rukamori.archivetune.ui.devicesync.rememberDeviceSyncManager
 import moe.rukamori.archivetune.utils.rememberEnumPreference
 import moe.rukamori.archivetune.utils.rememberPreference
 import moe.rukamori.archivetune.utils.reportException
@@ -440,6 +443,7 @@ class MainActivity : ComponentActivity() {
                 if (service is MusicBinder) {
                     playerConnection =
                         PlayerConnection(this@MainActivity, service, database, lifecycleScope)
+                            .also(PlayerConnectionHolder::publish)
                     // Connect the Listen Together manager to the player
                     listenTogetherManager.setPlayerConnection(playerConnection)
                     playPendingDeepLinkQueueIfReady()
@@ -541,7 +545,12 @@ class MainActivity : ComponentActivity() {
     private fun disposePlayerConnection() {
         pendingAodModeJob?.cancel()
         pendingAodModeJob = null
-        playerConnection?.dispose()
+        playerConnection?.let { connection ->
+            // Clear the sync-facing reference before disposing: Devices sync must never hand out
+            // a connection whose player is already torn down.
+            PlayerConnectionHolder.clear(connection)
+            connection.dispose()
+        }
         playerConnection = null
     }
 
@@ -748,6 +757,12 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            // Pairing approvals can arrive while any screen is open — a peer pushing playback to
+            // this phone has no idea which screen we are on — so the dialogs are hosted at the
+            // root. Inside the player menu they would only compose while our own device picker
+            // happened to be open, and every prompt from the other direction would time out.
+            DeviceSyncDialogs(sync = rememberDeviceSyncManager())
+
             val updateChannel by rememberEnumPreference(UpdateChannelKey, defaultValue = defaultUpdateChannel)
 
             val effectiveUpdateChannel =

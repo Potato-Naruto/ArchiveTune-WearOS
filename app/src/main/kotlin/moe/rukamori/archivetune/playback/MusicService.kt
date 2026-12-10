@@ -140,6 +140,7 @@ import moe.rukamori.archivetune.cast.CastMediaItemResolver
 import moe.rukamori.archivetune.cast.CastPlaybackRepository
 import moe.rukamori.archivetune.cast.CastPlaybackRepositoryLocator
 import moe.rukamori.archivetune.cast.CastScreenState
+import moe.rukamori.archivetune.devicesync.DevicePlayRouter
 import moe.rukamori.archivetune.constants.AudioNormalizationKey
 import moe.rukamori.archivetune.constants.DefaultMetadataSourceKey
 import moe.rukamori.archivetune.constants.MetadataSource
@@ -988,6 +989,24 @@ class MusicService :
     private fun cancelIdleStop() {
         idleStopJob?.cancel()
         idleStopJob = null
+    }
+
+    /**
+     * Keeps this process (and the Devices session in it) alive while a peer is the player.
+     *
+     * Playing normally holds a foreground service already, but handing playback off leaves this
+     * phone silent — and a silent process is one Android may kill, which is what stopped the
+     * desktop from being able to pause, skip or hand the queue back until the app was reopened.
+     */
+    fun holdSyncSession() {
+        cancelIdleStop()
+        promoteToStartedService()
+        ensureStartedAsForeground()
+    }
+
+    /** Gives the hold up again: the phone is the player once more, or the session ended. */
+    fun releaseSyncSession() {
+        scheduleStopIfIdle()
     }
 
     private fun hasResumablePlaybackNotification(): Boolean {
@@ -4666,7 +4685,12 @@ class MusicService :
     fun playQueue(
         queue: Queue,
         playWhenReady: Boolean = true,
+        allowDeviceRouting: Boolean = true,
     ) {
+        // A pick made while another device is the player belongs there. The router answers true
+        // only when it has taken the queue; loading it here as well would give two devices the
+        // same song with independent clocks.
+        if (allowDeviceRouting && playWhenReady && DevicePlayRouter.route(queue)) return
         if (playWhenReady) {
             cancelIdleStop()
             promoteToStartedService()
@@ -5086,12 +5110,24 @@ class MusicService :
     private fun insertUserQueued(
         items: List<MediaItem>,
         kind: UserQueuedKind,
+        allowDeviceRouting: Boolean = true,
     ) {
         val allowedItems =
             items
                 .filterBlockedArtists(blockedArtistIds)
                 .filterVideo(hideMusicVideos)
         if (allowedItems.isEmpty()) return
+        // Same rule as a pick: while another device is the player, the queue being edited is the
+        // one being heard there. The router hands the edit back when the write fails, so it never
+        // becomes a silent no-op.
+        if (
+            allowDeviceRouting &&
+            DevicePlayRouter.routeEdit(allowedItems, playNext = kind == UserQueuedKind.PLAY_NEXT) {
+                insertUserQueued(allowedItems, kind, allowDeviceRouting = false)
+            }
+        ) {
+            return
+        }
         suppressAutoPlayback = false
         val keepInOrder = dataStore.get(QueueAddAfterManualKey, true)
         if (!keepInOrder && kind == UserQueuedKind.ADD_TO_QUEUE) {
@@ -5168,6 +5204,38 @@ class MusicService :
         if (mediaItemIndex != destinationIndex) {
             player.moveMediaItem(mediaItemIndex, destinationIndex)
         }
+    }
+
+    /**
+     * Removes the row at [mediaItemIndex], or asks the peer that is playing to remove it.
+     *
+     * The queue's remove control goes through here rather than straight to the player for the same
+     * reason a pick does: while another device is the player, the list being edited is the one
+     * being heard. [DevicePlayRouter] answers false when it is not routing, and the row is removed
+     * here in that case — and also when the write to the peer fails.
+     */
+    fun removeQueueItem(mediaItemIndex: Int) {
+        if (mediaItemIndex !in 0 until player.mediaItemCount) return
+        val item = player.getMediaItemAt(mediaItemIndex)
+        val removeHere = { player.removeMediaItem(mediaItemIndex) }
+        if (DevicePlayRouter.routeRemove(item, removeHere)) return
+        removeHere()
+    }
+
+    /** Moves the row at [from] to [to], or asks the peer that is playing to move it. */
+    fun moveQueueItem(
+        from: Int,
+        to: Int,
+    ) {
+        if (from == to) return
+        if (from !in 0 until player.mediaItemCount || to !in 0 until player.mediaItemCount) return
+        val moved = player.getMediaItemAt(from)
+        // The row that ends up behind the dragged one, which is what the peer anchors on — a pair
+        // of indices from this list may not mean the same thing in a mirror a heartbeat older.
+        val before = player.getMediaItemAt(to)
+        val moveHere = { player.moveMediaItem(from, to) }
+        if (DevicePlayRouter.routeMove(moved, before, moveHere)) return
+        moveHere()
     }
 
     fun playFromVoiceSearch(

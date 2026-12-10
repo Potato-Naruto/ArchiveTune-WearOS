@@ -1507,7 +1507,9 @@ class ListenTogetherManager @Inject constructor(
                         isSyncing = true
                         // PORT-NOTE: vivi set connection.allowInternalSync = true around playQueue to
                         // bypass the guest gate; ArchiveTune's PlayerConnection has no such gate.
-                        connection.playQueue(
+                        // Local on purpose: the session's own sync depends on this player's
+                        // state, so the track must not be handed to another device.
+                        connection.playQueueLocally(
                             YouTubeQueue(
                                 endpoint = WatchEndpoint(videoId = track.id),
                                 preloadItem = queue.firstOrNull()?.toMediaMetadata()

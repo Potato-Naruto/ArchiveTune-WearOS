@@ -161,15 +161,7 @@ class ImmersivePlayerRepository @Inject constructor(
 
     fun seekTo(positionMs: Long) {
         val playerConnection = connection.value ?: return
-        val player = playerConnection.player
-        val target = positionMs.coerceAtLeast(0L)
-        // Mirrors the player sheet's own seek: mid-crossfade the screen already shows the incoming
-        // song while the session player still sits on the outgoing one, so the seek has to land
-        // in the song on screen rather than in the one fading out.
-        if (player.currentMediaItem?.mediaId != playerConnection.mediaMetadata.value?.id) {
-            player.seekToNext()
-        }
-        player.seekTo(target)
+        seekToSongOnScreen(playerConnection, positionMs)
     }
 
     fun toggleLike() {

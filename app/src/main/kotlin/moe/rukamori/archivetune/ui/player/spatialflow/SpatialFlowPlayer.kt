@@ -1048,7 +1048,7 @@ fun SpatialFlowPlayerContent(
                 onReorderQueue = { from, to ->
                     if (from == to) return@SlidingQueueDrawer
                     if (!playerConnection.player.shuffleModeEnabled) {
-                        playerConnection.player.moveMediaItem(from, to)
+                        playerConnection.moveQueueItem(from, to)
                     } else {
                         playerConnection.localPlayer.setShuffleOrder(
                             ShuffleOrder.DefaultShuffleOrder(

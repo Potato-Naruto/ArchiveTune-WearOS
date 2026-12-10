@@ -301,7 +301,7 @@ fun Queue(
 
     val onRemoveWithUndo: (Timeline.Window) -> Unit = { window ->
         val index = window.firstPeriodIndex
-        playerConnection.player.removeMediaItem(index)
+        playerConnection.removeQueueItem(index)
         dismissJob?.cancel()
         dismissJob =
             coroutineScope.launch {
@@ -330,7 +330,7 @@ fun Queue(
             val sortedWindows = windows.sortedBy { it.firstPeriodIndex }
             var i = 0
             sortedWindows.forEach { window ->
-                playerConnection.player.removeMediaItem(window.firstPeriodIndex - i++)
+                playerConnection.removeQueueItem(window.firstPeriodIndex - i++)
             }
             dismissJob?.cancel()
             dismissJob =
@@ -820,7 +820,7 @@ fun Queue(
                     sourceIndex != destinationIndex
                 ) {
                     if (!playerConnection.player.shuffleModeEnabled) {
-                        playerConnection.player.moveMediaItem(sourceIndex, destinationIndex)
+                        playerConnection.moveQueueItem(sourceIndex, destinationIndex)
                     } else {
                         playerConnection.localPlayer.setShuffleOrder(
                             DefaultShuffleOrder(

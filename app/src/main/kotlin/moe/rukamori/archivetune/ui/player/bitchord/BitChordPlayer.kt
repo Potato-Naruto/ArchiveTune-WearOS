@@ -1380,16 +1380,16 @@ fun BitChordPlayerContent(
                             queue = queue,
                             currentIndex = queueIndex,
                             onJumpTo = { index -> playerConnection.player.seekTo(index, 0) },
-                            onRemove = { index -> playerConnection.player.removeMediaItem(index) },
-                            onMove = { from, to -> playerConnection.player.moveMediaItem(from, to) },
+                            onRemove = { index -> playerConnection.removeQueueItem(index) },
+                            onMove = { from, to -> playerConnection.moveQueueItem(from, to) },
                             onClear = {
                                 // Keep the playing track, drop everything else.
                                 val size = playerConnection.player.mediaItemCount
                                 for (i in (size - 1) downTo (queueIndex + 1)) {
-                                    playerConnection.player.removeMediaItem(i)
+                                    playerConnection.removeQueueItem(i)
                                 }
                                 for (i in (queueIndex - 1) downTo 0) {
-                                    playerConnection.player.removeMediaItem(i)
+                                    playerConnection.removeQueueItem(i)
                                 }
                             },
                             modifier = Modifier.weight(1f),

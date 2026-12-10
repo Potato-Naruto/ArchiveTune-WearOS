@@ -9,6 +9,9 @@ kotlinMetadata = "2.4.0"
 # so the proto runtime and the JSON runtime share one serialization-core.
 kotlinxSerialization = "1.11.0"
 compose = "1.12.0-beta02"
+# Compose Multiplatform — the desktop UI toolkit. Separate artifact set from the
+# AndroidX Compose above; :desktop consumes this, :app keeps androidx.compose.
+composeMultiplatform = "1.13.0"
 lifecycle = "2.11.0"
 material3 = "1.5.0-alpha23"
 media3 = "1.10.1"
@@ -18,6 +21,10 @@ ktor = "3.5.1"
 ksp = "2.3.10"
 jsoup = "1.22.2"
 re2j = "1.8"
+# vlcj — the only maintained Java binding that decodes the DASH/HLS streams the extractors
+# produce without reimplementing a demuxer. 5.0.0 is still a milestone, so 4.12.1 is the
+# stable line. Requires a VLC runtime (bundled for packaging, system VLC for development).
+vlcj = "4.12.1"
 coil = "3.5.0"
 guava = "33.6.0-jre"
 coroutinesGuava = "1.11.0"
@@ -130,6 +137,8 @@ hilt-navigation = { module = "androidx.hilt:hilt-navigation-compose", version.re
 datastore = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 work-runtime = { module = "androidx.work:work-runtime-ktx", version.ref = "workManager" }
 
+jmdns = { module = "org.jmdns:jmdns", version = "3.6.2" }
+
 compose-runtime = { module = "androidx.compose.runtime:runtime", version.ref = "compose" }
 compose-foundation = { module = "androidx.compose.foundation:foundation", version.ref = "compose" }
 compose-ui = { module = "androidx.compose.ui:ui", version.ref = "compose" }
@@ -183,6 +192,13 @@ hilt-compiler = { module = "com.google.dagger:hilt-android-compiler", version.re
 kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlinMetadata" }
 
 kotlinx-serialization-protobuf = { module = "org.jetbrains.kotlinx:kotlinx-serialization-protobuf", version.ref = "kotlinxSerialization" }
+# :devicesync wire format. JSON (not protobuf) because both sides store the canonical
+# encoding as golden vectors and diff it in review.
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutinesGuava" }
+# Ed25519 for devices-sync peer authentication. Declared explicitly rather than relying on
+# the transitive bcprov that bcpg-jdk18on drags in — the handshake's identity depends on it.
+bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncyCastle" }
 
 ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
 ktor-client-cio = { module = "io.ktor:ktor-client-cio", version.ref = "ktor" }
@@ -199,6 +215,7 @@ ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negoti
 
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 re2j = { module = "com.google.re2j:re2j", version.ref = "re2j" }
+vlcj = { module = "uk.co.caprica:vlcj", version.ref = "vlcj" }
 
 json = { module = "org.json:json", version.ref = "json" }
 okhttp_dnsoverhttps = { module = "com.squareup.okhttp3:okhttp-dnsoverhttps", version.ref = "okhttp" }
@@ -255,6 +272,7 @@ liquid-glass = { module = "io.github.kyant0:backdrop", version.ref = "liquid-gla
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "composeMultiplatform" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

@@ -905,7 +905,7 @@ fun SelectionMediaMetadataMenu(
                                         var i = 0
                                         currentItems.forEach { cur ->
                                             if (playerConnection.player.availableCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
-                                                playerConnection.player.removeMediaItem(cur.firstPeriodIndex - i++)
+                                                playerConnection.removeQueueItem(cur.firstPeriodIndex - i++)
                                             }
                                         }
                                     }

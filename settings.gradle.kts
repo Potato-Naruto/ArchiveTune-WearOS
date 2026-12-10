@@ -117,3 +117,8 @@ include(":spotifycore")
 include(":morideobfuscator")
 include(":jiosaavn")
 include(":wear")
+include(":devicesync")
+// Compose Multiplatform desktop app (Windows). Deliberately NOT part of the Android
+// flavor matrix and never a dependency of :app — it shares :core/:devicesync/:lyrics
+// but none of the Android UI, which is AndroidX Compose and cannot be consumed by a JVM.
+include(":desktop")
