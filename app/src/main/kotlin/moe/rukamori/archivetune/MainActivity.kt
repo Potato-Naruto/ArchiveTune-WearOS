@@ -377,6 +377,7 @@ import moe.rukamori.archivetune.utils.Updater
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.get
 import moe.rukamori.archivetune.LocalListenTogetherManager
+import moe.rukamori.archivetune.devicesync.DeviceSyncManager
 import moe.rukamori.archivetune.listentogether.ListenTogetherManager
 import moe.rukamori.archivetune.utils.isLowRamDevice
 import moe.rukamori.archivetune.utils.isLocalMediaId
@@ -410,6 +411,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var listenTogetherManager: ListenTogetherManager
+
+    @Inject
+    lateinit var deviceSyncManager: DeviceSyncManager
 
     private lateinit var navController: NavHostController
     private var pendingIntent: Intent? = null
@@ -516,6 +520,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // The service connection built below owns the player while this activity is visible;
+        // the Devices-sync background binding would only sit next to it as a second listener.
+        deviceSyncManager.onAppForegrounded()
         isMusicServiceBound =
             bindService(
                 Intent(this, MusicService::class.java),
@@ -568,6 +575,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // A live Devices session keeps using the player after the screen is gone, and so does a
+        // peer that dials in afterwards. The sync side binds its own connection before this one
+        // is disposed, so a heartbeat never reads a cleared player.
+        deviceSyncManager.onAppBackgrounded()
         safeUnbindMusicService()
         super.onStop()
     }
@@ -590,6 +601,7 @@ class MainActivity : ComponentActivity() {
         // onStop's unbind already disposed; safety net for any path that
         // reaches destruction with a live connection.
         disposePlayerConnection()
+        deviceSyncManager.onAppDestroyed()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

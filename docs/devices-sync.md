@@ -20,9 +20,13 @@ Entry point: **player → overflow menu → Play on**. The wire contract is in
 
 - **`DeviceSyncManager`** — one process-lifetime singleton owning the mDNS advertisement, the TCP
   listener, the accepted sessions, and the single outgoing session used after a transfer. It is
-  deliberately **not** a foreground service: the feature only means anything while someone is
-  looking at the app, and a sync service would need its own foreground type and notification. The
-  honest consequence is documented under Limitations.
+  deliberately **not** a foreground service of its own — the playback service already exists and
+  a second one would need its own foreground type and notification. Instead it binds
+  `MusicService` itself whenever the app is in the background (`onAppBackgrounded`), because
+  `MainActivity.onStop` disposes the activity's `PlayerConnection` and clears
+  `PlayerConnectionHolder`: without that fallback a session outliving the screen had no player,
+  so heartbeats stopped and a peer's pause or skip landed on nothing. `onAppForegrounded`
+  releases the extra binding again, and `onAppDestroyed` keeps it only while a session is open.
 - **`PlayerControl` / `PlayerConnectionControl`** — Media3-free seam so the command mapping is
   testable on a plain JVM. The interface lives in `:devicesync` so the desktop implements the same
   contract rather than a second one that drifts; the Media3 adapter is the untested-at-unit-level
@@ -148,10 +152,15 @@ is marked **[one phone]**.
 
 ## Limitations, stated plainly
 
-- **The phone answers while its process is alive.** A peer holding playback now keeps the phone's
-  player service in the foreground (`holdSyncSession`), so the session survives the screen going
-  off and the app leaving the foreground; it is released when the phone is the player again. A
-  force-stopped app still cannot be reached — reopening it is the only wake-up path.
+- **The phone answers while its process is alive.** Two things keep the background half working.
+  The manager holds its own player binding while the app is not in the foreground, so a session
+  that outlives the screen keeps reading the player (state frames, pause, skip, seek, queue
+  edits) instead of going silent when `MainActivity` disposes its connection. And any live
+  session — in either direction, not only when the peer is playing — keeps the phone's player
+  service in the foreground (`holdSyncSession`), so the process is not killed while the screen is
+  off. The hold is released when the last session ends or the phone is the player again. A
+  force-stopped or swiped-away app still cannot be reached — reopening it is the only wake-up
+  path.
 - **The desktop answers only while its process is alive.** Same rule as the phone: closing
   ArchiveTune to the tray keeps the peer up, quitting it does not.
 - **A queue of local files cannot be handed off.** `TrackRef.id` is either a YouTube id, an

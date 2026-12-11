@@ -8,8 +8,14 @@
 
 package moe.rukamori.archivetune.devicesync
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.net.nsd.NsdServiceInfo
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import androidx.media3.common.MediaItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -29,6 +35,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -58,7 +66,10 @@ import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_NEXT
 import moe.rukamori.archivetune.devicesync.wire.ACTION_SKIP_PREV
 import moe.rukamori.archivetune.devicesync.wire.PLATFORM_ANDROID
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
+import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.playback.MusicService
+import moe.rukamori.archivetune.playback.PlayerConnection
 import moe.rukamori.archivetune.playback.PlayerConnectionHolder
 import moe.rukamori.archivetune.playback.queues.Queue
 import moe.rukamori.archivetune.playback.seekToSongOnScreen
@@ -73,6 +84,7 @@ import java.net.NetworkInterface
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -114,26 +126,51 @@ private sealed interface ConnectOutcome {
  * Owns the phone's side of Devices sync: one mDNS advertisement, one TCP listener, the sessions
  * it accepts, and the one outgoing session used after a transfer.
  *
- * Deliberately **not** a foreground service. The feature only means anything while someone is
- * looking at the app (you pick "play on" from a player screen), and a sync service would need its
- * own foreground type and notification. The consequence is honest and documented: the phone
- * answers a transfer only while the app process is alive. See docs/devices-sync.md.
+ * Deliberately **not** a foreground service of its own: the playback service already exists, and
+ * a second one would need its own foreground type and notification. What it does own is a player
+ * connection for the time the activity has none (see [ownedConnection]), because `MainActivity`
+ * disposes its own on stop and a session is meant to outlive the screen. The phone still answers
+ * only while its process is alive. See docs/devices-sync.md.
  */
 @Singleton
 class DeviceSyncManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val identityStore: AndroidDeviceIdentityStore,
     private val peerStore: KeystorePeerStore,
+    private val database: MusicDatabase,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * A player connection this singleton binds for itself while the activity has none.
+     *
+     * Nothing else in the app keeps a player across `onStop`: MainActivity disposes its connection
+     * and unbinds the service there, while a session is meant to outlive the screen on purpose.
+     */
+    private val ownedConnection = AtomicReference<PlayerConnection?>(null)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var ownedBindingRequested = false
+
+    @Volatile
+    private var isStarted = false
+
+    @Volatile
+    private var hostActivityGone = false
+
+    /** Sessions open in either direction; the hold is taken on the first and dropped on the last. */
+    private val liveSessions = AtomicInteger(0)
+
+    private val _sessionActive = MutableStateFlow(false)
     private val nsd = NsdDiscovery(context)
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val control =
         PlayerConnectionControl(
-            connectionProvider = { PlayerConnectionHolder.current },
+            connectionProvider = ::playerConnection,
             seekToPosition = { position ->
-                PlayerConnectionHolder.current?.let { seekToSongOnScreen(it, position) }
+                playerConnection()?.let { seekToSongOnScreen(it, position) }
             },
         )
     private val sink = ControlPlaybackSink(control)
@@ -236,14 +273,12 @@ class DeviceSyncManager @Inject constructor(
         // The session lives in this process, and while the peer is the player this phone makes no
         // sound — so nothing keeps Android from killing the half that answers pause, skip and the
         // hand-back. Playing normally holds a foreground service already; this holds the same one
-        // for the case where the music is coming out of the other device.
+        // for every live session, including the one where this phone is the player and the screen
+        // simply went off.
         scope.launch {
-            _activeDeviceId.collect { id ->
-                val connection = PlayerConnectionHolder.current ?: return@collect
-                withContext(Dispatchers.Main) {
-                    if (id != null) connection.holdSyncSession() else connection.releaseSyncSession()
-                }
-            }
+            combine(_activeDeviceId, _sessionActive) { id, session -> id != null || session }
+                .distinctUntilChanged()
+                .collect(::applySessionHold)
         }
     }
 
@@ -329,6 +364,7 @@ class DeviceSyncManager @Inject constructor(
 
             logSync("discovering peers")
             acceptJob = scope.launch { acceptLoop(listener) }
+            isStarted = true
             Result.success(Unit)
         }
 
@@ -356,11 +392,149 @@ class DeviceSyncManager @Inject constructor(
         server = null
 
         nsd.stop()
+        isStarted = false
+        hostActivityGone = false
+        liveSessions.set(0)
+        _sessionActive.value = false
+        releaseOwnedConnection()
         pendingApprovals.clear()
         pendingCodes.clear()
         serviceNames.clear()
         peerEndpoints.clear()
         _peers.value = emptyList()
+    }
+
+    // ---- background player access ------------------------------------------
+
+    /**
+     * The player a session talks to, whether or not any screen is up.
+     *
+     * The activity publishes its own [PlayerConnection] on start and disposes it on stop, so a
+     * session that outlived the screen used to read null here: heartbeats stopped and a peer's
+     * pause or skip landed on nothing, which is what made sync look foreground-only. The binding
+     * below is taken while the app is in the background so both devices stay in step.
+     */
+    private fun playerConnection(): PlayerConnection? {
+        val owned = ownedConnection.get()
+        PlayerConnectionHolder.current?.let { published ->
+            // The activity owns the player again; a second connection would only be a second
+            // listener on the same service.
+            if (owned != null) releaseOwnedConnection()
+            return published
+        }
+        if (owned != null) {
+            // Taken again after the activity cleared its own on stop, so the control seam, the
+            // picker and the router all keep seeing one connection.
+            PlayerConnectionHolder.publish(owned)
+            return owned
+        }
+        if (isStarted) ensureOwnedConnection()
+        return null
+    }
+
+    private fun ensureOwnedConnection() {
+        if (ownedConnection.get() != null || ownedBindingRequested) return
+        ownedBindingRequested = true
+        mainHandler.post {
+            if (ownedConnection.get() != null) return@post
+            val bound =
+                runCatching {
+                    // No action, like MainActivity's binding: with one, Media3 answers with its own
+                    // session binder and the cast to [MusicService.MusicBinder] fails.
+                    context.bindService(
+                        Intent(context, MusicService::class.java),
+                        ownedServiceConnection,
+                        Context.BIND_AUTO_CREATE,
+                    )
+                }.getOrDefault(false)
+            if (!bound) {
+                ownedBindingRequested = false
+                logSync("could not hold the player in the background")
+            }
+        }
+    }
+
+    private val ownedServiceConnection =
+        object : ServiceConnection {
+            override fun onServiceConnected(
+                name: ComponentName?,
+                service: IBinder?,
+            ) {
+                val binder = service as? MusicService.MusicBinder ?: return
+                if (ownedConnection.get() != null) return
+                val connection = PlayerConnection(context, binder, database, scope)
+                ownedConnection.set(connection)
+                if (PlayerConnectionHolder.current == null) PlayerConnectionHolder.publish(connection)
+                logSync("holding the player in the background")
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                releaseOwnedConnection()
+            }
+        }
+
+    /** Drops the background binding; the caller has established that nothing needs it. */
+    private fun releaseOwnedConnection() {
+        val connection = ownedConnection.getAndSet(null) ?: return
+        ownedBindingRequested = false
+        if (PlayerConnectionHolder.current === connection) PlayerConnectionHolder.clear(connection)
+        runCatching { connection.dispose() }
+        mainHandler.post { runCatching { context.unbindService(ownedServiceConnection) } }
+    }
+
+    /**
+     * Told by `MainActivity.onStop`: the player a session needs must outlive the activity's own
+     * connection, which is disposed there.
+     */
+    fun onAppBackgrounded() {
+        hostActivityGone = false
+        if (isStarted) ensureOwnedConnection()
+    }
+
+    /** `MainActivity.onStart`: its fresh connection owns the player again. */
+    fun onAppForegrounded() {
+        hostActivityGone = false
+        releaseOwnedConnection()
+    }
+
+    /** `MainActivity.onDestroy`: only a live session still justifies holding a player. */
+    fun onAppDestroyed() {
+        hostActivityGone = true
+        if (liveSessions.get() == 0) releaseOwnedConnection()
+    }
+
+    /**
+     * Keeps [MusicService] in the foreground while any session is open, in either direction.
+     *
+     * A session that is not making sound is a silent process, and a silent process is one Android
+     * may kill — which stopped the peer from being able to pause, skip or hand the queue back until
+     * the app was reopened. `holdSyncSession` is idempotent, so a duplicate call costs nothing.
+     */
+    private fun applySessionHold(hold: Boolean) {
+        // Only a raise may create a connection: a release after the last session ended must not
+        // bind a player just to tell it to let go.
+        val connection =
+            if (hold) {
+                playerConnection()
+            } else {
+                PlayerConnectionHolder.current ?: ownedConnection.get()
+            } ?: return
+        mainHandler.post {
+            runCatching { if (hold) connection.holdSyncSession() else connection.releaseSyncSession() }
+        }
+    }
+
+    private fun enterSession() {
+        if (PlayerConnectionHolder.current == null) ensureOwnedConnection()
+        if (liveSessions.incrementAndGet() == 1) _sessionActive.value = true
+    }
+
+    private fun leaveSession() {
+        val remaining = liveSessions.updateAndGet { count -> (count - 1).coerceAtLeast(0) }
+        if (remaining > 0) return
+        _sessionActive.value = false
+        applySessionHold(hold = false)
+        if (hostActivityGone) releaseOwnedConnection()
     }
 
     // ---- sending -----------------------------------------------------------
@@ -480,6 +654,7 @@ class DeviceSyncManager @Inject constructor(
             )
 
             if (outcome is TransferOutcome.Accepted) {
+                enterSession()
                 // Show the accepted track and the list just handed over: the peer's own snapshot
                 // only arrives on its next heartbeat, and an empty panel during that gap reads as
                 // a failure while also hiding that both queues are the same list.
@@ -533,32 +708,39 @@ class DeviceSyncManager @Inject constructor(
                 // The peer pushes its state and queue to the controller. Without a reader those
                 // frames fill the socket buffer and eventually block the peer's heartbeat, so
                 // this loop also owns the transfer that a switch-back asks for.
-                val controller = scope.launch(start = CoroutineStart.LAZY) {
-                    session.runControllerLoop(
-                        onState = { _remoteState.value = it },
-                        onQueue = { _remoteQueue.value = it },
-                        onTransfer = { applied ->
-                            _remoteState.value = applied
-                            pullWaiter?.complete(true)
-                        },
-                        // An old peer answers `pull` with an error; fail the switch promptly
-                        // instead of leaving the user waiting for the full timeout.
-                        onFailure = { code, message ->
-                            logSync("peer reported $code: $message")
-                            pullWaiter?.complete(false)
-                        },
-                    )
-                    logSync("remote session ended")
-                    if (activeSender?.session === session) {
-                        activeSender = null
-                        _activeDeviceId.value = null
-                        _remoteState.value = null
-                        _remoteQueue.value = emptyList()
-                        pullWaiter?.complete(false)
-                        pullWaiter = null
+                val controller =
+                    scope.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            session.runControllerLoop(
+                                onState = { _remoteState.value = it },
+                                onQueue = { _remoteQueue.value = it },
+                                onTransfer = { applied ->
+                                    _remoteState.value = applied
+                                    pullWaiter?.complete(true)
+                                },
+                                // An old peer answers `pull` with an error; fail the switch promptly
+                                // instead of leaving the user waiting for the full timeout.
+                                onFailure = { code, message ->
+                                    logSync("peer reported $code: $message")
+                                    pullWaiter?.complete(false)
+                                },
+                            )
+                            logSync("remote session ended")
+                            if (activeSender?.session === session) {
+                                activeSender = null
+                                _activeDeviceId.value = null
+                                _remoteState.value = null
+                                _remoteQueue.value = emptyList()
+                                pullWaiter?.complete(false)
+                                pullWaiter = null
+                            }
+                        } finally {
+                            // Cancelling the controller (take-back, a second transfer) skips the body
+                            // above, and a session that is gone must still drop its hold.
+                            leaveSession()
+                            runCatching { socket.close() }
+                        }
                     }
-                    runCatching { socket.close() }
-                }
                 val sender = ActiveSender(peer.deviceId, socket, session, heartbeat, controller)
                 activeSender = sender
                 heartbeat.start()
@@ -822,7 +1004,7 @@ class DeviceSyncManager @Inject constructor(
     /** Back on the main thread: [MusicService.playQueue] touches the player, which is thread-confined. */
     private suspend fun playLocallyAfterRouting(queue: Queue) {
         withContext(Dispatchers.Main) {
-            PlayerConnectionHolder.current?.playQueueLocally(queue)
+            playerConnection()?.playQueueLocally(queue)
         }
     }
 
@@ -928,6 +1110,7 @@ class DeviceSyncManager @Inject constructor(
     }
 
     private suspend fun serve(client: Socket) {
+        var entered = false
         try {
             client.tcpNoDelay = true
             val pipe = StreamDevicePipe(client.getInputStream(), client.getOutputStream())
@@ -943,6 +1126,8 @@ class DeviceSyncManager @Inject constructor(
                 is HandshakeResult.Authenticated -> {
                     logSync("incoming handshake accepted: ${result.peer.deviceName}")
                     markPaired(result.peer)
+                    entered = true
+                    enterSession()
                     // An inbound connection is a device taking over. Dropping any outgoing
                     // session keeps this phone from showing one remote while another plays.
                     closeActiveSender()
@@ -1002,6 +1187,7 @@ class DeviceSyncManager @Inject constructor(
         } catch (error: Exception) {
             logSync("incoming session failed: ${error::class.simpleName} ${error.message.orEmpty()}")
         } finally {
+            if (entered) leaveSession()
             acceptedSockets -= client
             runCatching { client.close() }
         }
