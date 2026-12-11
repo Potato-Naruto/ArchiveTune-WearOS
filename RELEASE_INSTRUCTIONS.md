@@ -1,114 +1,98 @@
-# GitHub Release Creation Instructions for Potato_Naruto/ArchiveTune
+# Release instructions
 
-## Overview
+Two products share one version number: the phone APK (`:app`) and the Windows
+desktop build (`:desktop`). This file covers how each is produced and what is
+still manual.
 
-This document provides the steps to create a finished Windows Desktop release on **your** Potato_Naruto GitHub repository.
+## The version number
 
-## Prerequisites
-
-- Your `Potato_Naruto/ArchiveTune` repository cloned locally
-- Desktop app built: `desktop/build/compose/binaries/main/app/ArchiveTune/`
-- Phone app version known (check `app/build.gradle.kts` for `baseVersionName`)
-
-## Step 1: Build the Desktop Artifact
-
-Build the Windows installer artifact:
-
-```bash
-gradlew.bat :desktop:createDistributable -Parchivetune.vlcDir=C:\Program Files\VideoLAN\VLC
-```
-
-Output location:
-- `desktop/build/compose/binaries/main/app/ArchiveTune/` — Contains `.exe`, install files, and bundled libvlc
-
-## Step 2: Create GitHub Release
-
-Visit: https://github.com/Potato_Naruto/ArchiveTune/releases/new
-
-**Release Details:**
-
-| Field | Value |
-|-------|-------|
-| **Tag version** | `v15.0.0` (or next major version if phone is at 14.x) |
-| **Target** | `Potato_Naruto/ArchiveTune` repository |
-| **Title** | `Desktop v15.0.0 with Bundled VLC Support` |
-| **Draft** | Unchecked (publish immediately) |
-| **Prerelease** | Checked = beta,Unchecked = production release |
-| **Set as latest release** | ✓ YES — This marks it for direct download links |
-
-**Release Notes:** Copy from `release-notes.md` in this repository
-
-## Step 3: Attach Artifacts
-
-Upload these files to the release:
-
-1. **Desktop Installer:**
-   - `desktop/build/compose/binaries/main/app/ArchiveTune/ArchiveTune.exe` (or `.msi`)
-   - ~185 MB total including bundled libvlc
-
-2. **Release Documentation:**
-   - `release-notes.md` — User-facing release notes
-   - Optionally include `docs/desktop.md` for technical documentation
-
-## Step 4: Phone App Version Coordination
-
-The phone app version lives in `app/build.gradle.kts`:
+`app/build.gradle.kts` holds the only literal:
 
 ```kotlin
-val baseVersionName = "15.0.0"
+val baseVersionName = "16.3.1"
+val baseVersionCode = 1500
 ```
 
-Desktop tracks this same value via:
-- Reading `VERSION_NAME_OVERRIDE` from environment (CI)
-- Or defaulting to the current git tag on the branch
+- `release.yml` reads `baseVersionName`, refuses to run when tag `v<version>`
+  already exists, tags `v<version>`, and stamps the APKs with
+  `VERSION_CODE_OVERRIDE` = the commit count, so the updater's comparison stays
+  strictly increasing with no commit-back loop.
+- `desktop/build.gradle.kts` reads the same field out of `app/build.gradle.kts`
+  and trims it to `major.minor.patch` for jpackage, which accepts no suffix.
+  `VERSION_NAME_OVERRIDE` wins when set.
+- `wear/build.gradle.kts` reads the same field too, so the watch reports the
+  version of the phone it is paired with.
 
-**For coordinated releases:**
-1. First publish phone app release (e.g., 14.9.0)
-2. Then update desktop to next major (15.0.0) while phone is at 14.x
-3. Or bump both together when ready for unified versioning
+Bump `baseVersionName` by hand before shipping a stable release. The pre-release
+channels override it: Canary (`canary.yml`) stamps `C<yyyyMMddHHmm>`, Nightly
+(`nightly.yml`) stamps `N<yyyyMMddHHmm>`.
 
-## Step 5: Publish and Verify
+## Phone: stable release
 
-After creating the release:
+1. Bump `baseVersionName`, commit to `main`.
+2. Actions -> **Bump to new version** -> *Run workflow*. It is manual on
+   purpose; merging to `main` does not release.
+3. The workflow builds the APK matrix, signs it, generates the changelog from
+   commit subjects (Features / Fixes / Performance) and publishes the release
+   with the APKs attached. If the notes need a human touch, edit the release
+   afterwards.
+4. Pre-release channels run on their own: a push to `canary` publishes the
+   `C...` prerelease, a push to `dev` the `N...` release.
 
-1. Download `ArchiveTune.exe` from your GitHub Release page
-2. Run a clean install test: Delete old installation → Run new `.exe`
-3. Verify:
-   - App launches without VLC installed
-   - Background playback works via tray icon
-   - Updates apply cleanly (upgrade UUID prevents duplicate installs)
+## Desktop: Windows installer
 
-## CI Automation Notes
+Prerequisites: JDK 21, WiX Toolset 3.14 on the machine, and VLC available for
+bundling (`-Parchivetune.vlcDir=...` when it is not in the default location).
 
-The workflow `.github/workflows/desktop.yml` in this repo will:
-- Auto-build on push to `main` or `release` branches
-- Upload artifacts as workflow outputs
-- But **you still need manual release creation** because:
-  - GitHub Actions runners don't have write access to releases
-  - Release publishing requires authentication via GitHub tokens
-
-## Environment Variables for CI Builds
-
-When running in CI, set these env vars:
-
-```yaml
-env:
-  VERSION_NAME_OVERRIDE: v15.0.0     # Version stamped on the .exe
-  VERSION_CODE_OVERRIDE: 150000       # Monotonic counter (commit-count-derived)
-  archivetune.vlcDir: C:\Program Files\VideoLAN\VLC
+```bash
+./gradlew :desktop:packageMsi        # writes the MSI
+./gradlew :desktop:verifyMsiInstall  # proves the MSI carries this build
 ```
 
-## Troubleshooting
+- Output: `desktop/build/compose/binaries/main/msi/ArchiveTune-<version>.msi`,
+  about 189 MB, per-user install — no administrator prompt.
+- The version is `baseVersionName` (16.3.1 at this writing) unless
+  `VERSION_NAME_OVERRIDE` is set; a release tag `v16.3.1` gives MSI version
+  `16.3.1`.
+- `verifyMsiInstall` performs an administrative install into `%TEMP%` and fails
+  when the packaged jar is not the build just compiled. It picks the newest
+  `.msi` in that directory, so a stale installer left behind cannot be checked
+  by mistake.
+- `.github/workflows/desktop.yml` builds only `:desktop:createDistributable`
+  (the app image) and uploads it as a workflow artifact. Its publish job is
+  gated on a `release` event the workflow never subscribes to, so **the MSI is
+  attached to a release by hand**.
+- `upgradeUuid` (`09a0912b-02f1-433f-87f0-0c781a87628b`) keys upgrades. A newer
+  version replaces the installed product in place; keep the value unchanged or
+  Windows will treat the next release as a second product.
 
-### Release doesn't appear as "latest"
-- Ensure "Set as latest release" is checked on GitHub web interface
-- Only one release can be "latest" at a time — delete previous or make current the default
+## Installing a build locally
 
-### Upload fails
-- Use a stable internet connection
-- Large files (185 MB) may timeout; retry if necessary
-- Or upload via GitHub Desktop app: File → Upload Files → Select artifact
+```
+msiexec /i ArchiveTune-<version>.msi /qn /norestart
+```
 
----
+Two failure modes are worth recognising:
 
-**This repository is ready to build and publish.** All code changes are committed and tested. The only remaining step is the manual GitHub release creation in your Potato_Naruto account.
+- **1638, "Another version of this product is already installed."** The MSI has
+  the same version as the installed one. Either bump `baseVersionName` or
+  uninstall first. Uninstalling by MSI file path fails the same way; use the
+  product code from the Uninstall registry key:
+
+  ```
+  msiexec /x {product-code} /qn /norestart
+  ```
+
+- **Bash mangles the switches.** Git Bash rewrites `/x` and `/qn` into Windows
+  paths, so `msiexec` receives `X:/` and `C:/Program Files/Git/qn` and sits idle
+  loading nothing. Run it with `MSYS2_ARG_CONV_EXCL='*'`. Exit codes above 255
+  are also truncated in bash, so MSI 1638 shows up as 102.
+
+## After a release
+
+1. Clean install: remove `%LOCALAPPDATA%\ArchiveTune` first, then run the
+   installer, so first-run behaviour is what a new user gets.
+2. Confirm the app launches without VLC installed, the tray icon appears and
+   playback continues with the window hidden.
+3. Upgrade test: install the previous version, then the new MSI over it. The
+   Uninstall list must keep exactly one ArchiveTune entry, at the new version.

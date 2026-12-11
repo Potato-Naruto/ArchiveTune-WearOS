@@ -56,8 +56,13 @@ fun DevicePickerDialog(
     onSelect: (DeviceChoice) -> Unit,
     /** Shown while a peer holds playback: asks it to mirror its queue again. */
     onResync: (() -> Unit)? = null,
+    /** Forgets every pairing; the next connection has to be approved again. */
+    onFlush: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    // Two clicks: forgetting every device is recoverable only by pairing again, and this button
+    // sits beside "Done" where a mis-click is easy.
+    var confirmingFlush by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
@@ -142,6 +147,20 @@ fun DevicePickerDialog(
                 ) {
                     onResync?.let { resync ->
                         TextButton(onClick = resync) { Text("Re-sync queue") }
+                    }
+                    onFlush?.let { flush ->
+                        TextButton(
+                            onClick = {
+                                if (confirmingFlush) {
+                                    flush()
+                                    confirmingFlush = false
+                                } else {
+                                    confirmingFlush = true
+                                }
+                            },
+                        ) {
+                            Text(if (confirmingFlush) "Forget all devices?" else "Reset connection")
+                        }
                     }
                     TextButton(onClick = onDismiss) { Text("Done") }
                 }

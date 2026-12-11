@@ -138,6 +138,53 @@ class VlcPlayerControl(
         return true
     }
 
+    /**
+     * Inserts [tracks] directly behind the current one, leaving playback untouched.
+     *
+     * Returns true when it started playback, which only happens when the queue was empty: an empty
+     * queue has no "next", so the request becomes a play. Like [appendToQueue], this is a local
+     * queue edit and deliberately not on [PlayerControl].
+     */
+    fun insertNext(tracks: List<TrackRef>): Boolean {
+        if (tracks.isEmpty()) return false
+        val start =
+            synchronized(lock) {
+                if (queue.isEmpty()) {
+                    queue = tracks.toList()
+                    index = 0
+                    tracks.first()
+                } else {
+                    val at = (index + 1).coerceIn(0, queue.size)
+                    queue = queue.take(at) + tracks + queue.drop(at)
+                    null
+                }
+            }
+        if (start == null) return false
+        startPlayback(start, positionMs = 0L)
+        return true
+    }
+
+    /**
+     * Splices rows into the queue without touching the media libvlc is playing.
+     *
+     * A remote edit arrives as a whole list; this is the half of it that adds rows, so the song
+     * keeps playing where it is instead of being re-opened from its start position.
+     */
+    override fun insertIntoQueue(
+        tracks: List<TrackRef>,
+        index: Int,
+    ) {
+        if (tracks.isEmpty()) return
+        synchronized(lock) {
+            if (queue.isEmpty()) return
+            val at = index.coerceIn(0, queue.size)
+            queue = queue.take(at) + tracks + queue.drop(at)
+            // Nothing was restarted, so the index of the playing track follows the rows spliced
+            // in ahead of it.
+            if (at <= this.index) this.index += tracks.size
+        }
+    }
+
     override fun pause() {
         player.controls().setPause(true)
     }

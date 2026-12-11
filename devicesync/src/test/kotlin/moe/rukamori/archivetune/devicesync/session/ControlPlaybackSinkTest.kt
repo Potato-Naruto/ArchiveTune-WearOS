@@ -102,6 +102,15 @@ class ControlPlaybackSinkTest {
     }
 
     @Test
+    fun `an added row is spliced where the peer asked for it`() {
+        runBlocking {
+            sink.insert(listOf(queue[2]), 1)
+
+            assertEquals(listOf("insert:1@1"), records.calls)
+        }
+    }
+
+    @Test
     fun `state flow carries nothing because the host polls currentState`() {
         // Guards against wiring a connection-scoped flow here: a player's flows stop emitting
         // when the owning activity or window stops, which is exactly when a transfer arrives.
@@ -149,6 +158,13 @@ class ControlPlaybackSinkTest {
         ) {
             lastQueue = PlayCall(tracks, index, positionMs, title)
             calls += "playQueue:${tracks.size}"
+        }
+
+        override fun insertIntoQueue(
+            tracks: List<TrackRef>,
+            index: Int,
+        ) {
+            calls += "insert:${tracks.size}@$index"
         }
 
         override fun currentState(): DeviceState? = null

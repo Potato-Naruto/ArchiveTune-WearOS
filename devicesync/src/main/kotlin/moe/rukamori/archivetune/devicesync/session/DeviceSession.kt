@@ -533,14 +533,21 @@ class DeviceSession(
     /**
      * Adopts a queue edited on the controlling device.
      *
-     * The current track is kept where it survived the edit, at its current position, so adding a
-     * song ahead of it or reordering around it does not restart the one that is playing. When the
-     * edit removed it too, playback starts at the top of the new list instead of guessing.
+     * An edit that only adds rows goes through [PlaybackSink.insert]: replaying the whole list stops
+     * and re-opens the song that is playing, which is the pause heard after a swipe on the
+     * controlling device. Anything else — a removal, a reorder, a replacement — keeps the current
+     * track where it survived the edit at its current position, and starts at the top when the edit
+     * removed it too rather than guessing.
      */
     private suspend fun applyQueueSet(tracks: List<TrackRef>) {
         if (tracks.isEmpty() || tracks.size > MAX_TRACKS_NEGOTIATED) return
 
         val snapshot = queueProvider()
+        snapshot?.let { insertionIn(it.queue, tracks) }?.let { (at, added) ->
+            sink.insert(added, at)
+            return
+        }
+
         val playingId = snapshot?.queue?.getOrNull(snapshot.index)?.id
         val index =
             playingId
@@ -737,6 +744,29 @@ class DeviceSession(
         /** Long enough for a slow device to start mpv, short enough to fail visibly. */
         const val TRANSFER_ACK_TIMEOUT_MS = 5_000L
     }
+}
+
+/**
+ * The single run of rows that turns [current] into [edited], with the index it starts at.
+ *
+ * Null for anything that is not purely an addition — a reorder, a removal or a replacement — since
+ * those have no splice. Only ids are compared, so a refreshed track's metadata is not an edit.
+ */
+internal fun insertionIn(
+    current: List<TrackRef>,
+    edited: List<TrackRef>,
+): Pair<Int, List<TrackRef>>? {
+    if (current.isEmpty() || edited.size <= current.size) return null
+    var prefix = 0
+    while (prefix < current.size && current[prefix].id == edited[prefix].id) prefix++
+    var suffix = 0
+    while (suffix < current.size - prefix &&
+        current[current.lastIndex - suffix].id == edited[edited.lastIndex - suffix].id
+    ) {
+        suffix++
+    }
+    if (prefix + suffix != current.size) return null
+    return prefix to edited.subList(prefix, edited.size - suffix).toList()
 }
 
 /** Re-exported so callers can talk about a message without importing the wire package. */

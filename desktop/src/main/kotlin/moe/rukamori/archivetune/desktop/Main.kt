@@ -52,6 +52,8 @@ import moe.rukamori.archivetune.desktop.devices.LOCAL_DEVICE_ID
 import moe.rukamori.archivetune.desktop.devices.deviceChoices
 import moe.rukamori.archivetune.desktop.devices.handoffBlockedReason
 import moe.rukamori.archivetune.desktop.devices.playOnIndicator
+import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsController
+import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsProvider
 import moe.rukamori.archivetune.desktop.player.VlcPlayerControl
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
 import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
@@ -60,6 +62,7 @@ import moe.rukamori.archivetune.desktop.stream.InnerTubeStreamResolver
 import moe.rukamori.archivetune.desktop.ui.AccountPane
 import moe.rukamori.archivetune.desktop.ui.ArchiveTuneTheme
 import moe.rukamori.archivetune.desktop.ui.CloseAction
+import moe.rukamori.archivetune.desktop.ui.CompactPlayerWindow
 import moe.rukamori.archivetune.desktop.ui.DesktopApp
 import moe.rukamori.archivetune.desktop.ui.DeviceApprovalDialog
 import moe.rukamori.archivetune.desktop.ui.DevicePickerDialog
@@ -68,6 +71,7 @@ import moe.rukamori.archivetune.desktop.ui.DesktopTab
 import moe.rukamori.archivetune.desktop.ui.MissingVlc
 import moe.rukamori.archivetune.desktop.ui.SettingsDialog
 import moe.rukamori.archivetune.desktop.ui.ThemeMode
+import moe.rukamori.archivetune.desktop.ui.TrackSwipeActions
 import moe.rukamori.archivetune.desktop.ui.TrayIconPainter
 import moe.rukamori.archivetune.desktop.ui.accountDisplayName
 import moe.rukamori.archivetune.desktop.ui.chooseAudioFiles
@@ -76,6 +80,7 @@ import moe.rukamori.archivetune.desktop.ui.filesToTracks
 import moe.rukamori.archivetune.desktop.ui.playPauseLabel
 import moe.rukamori.archivetune.desktop.ui.prefetchColorScheme
 import moe.rukamori.archivetune.desktop.ui.settingsSeed
+import moe.rukamori.archivetune.desktop.ui.StickerDensity
 import moe.rukamori.archivetune.devicesync.session.ApprovalRequest
 import moe.rukamori.archivetune.devicesync.session.DeviceState
 import moe.rukamori.archivetune.devicesync.session.PairingPrompt
@@ -148,6 +153,8 @@ fun main() {
         val showSettings = remember { mutableStateOf(false) }
         val showDevices = remember { mutableStateOf(false) }
         var deviceMessage by remember { mutableStateOf<String?>(null) }
+        // True while the app is the small popout window and the full window is hidden.
+        var compactPlayer by remember { mutableStateOf(false) }
 
         val scope = rememberCoroutineScope()
 
@@ -158,11 +165,14 @@ fun main() {
         val noRemoteQueue = remember { MutableStateFlow<List<TrackRef>>(emptyList()) }
         val noActiveDevice = remember { MutableStateFlow<String?>(null) }
         val noDiscoveryError = remember { MutableStateFlow<String?>(null) }
+        val noMirrored = remember { MutableStateFlow<DesktopDeviceSync.MirroredPlayback?>(null) }
         val peers by (deviceSync?.peers ?: noPeers).collectAsState()
         val remoteState by (deviceSync?.remoteState ?: noRemoteState).collectAsState()
         val remoteQueue by (deviceSync?.remoteQueue ?: noRemoteQueue).collectAsState()
         val activeDeviceId by (deviceSync?.activeDeviceId ?: noActiveDevice).collectAsState()
         val discoveryError by (deviceSync?.discoveryError ?: noDiscoveryError).collectAsState()
+        val mirrored by (deviceSync?.mirrored ?: noMirrored).collectAsState()
+        val mirrorQueue by (deviceSync?.mirroredQueue ?: noRemoteQueue).collectAsState()
 
         var approvalRequest by remember { mutableStateOf<ApprovalRequest?>(null) }
         var pairingPrompt by remember { mutableStateOf<PairingPrompt?>(null) }
@@ -200,6 +210,10 @@ fun main() {
         // Read once per composition so the window and the setters agree on what is currently
         // stored; every write still goes through `accountController.settings` for the freshest copy.
         val settings = accountController.settings
+        // Both windows take their palette from here, so the popout cannot drift out of the theme
+        // the full window is wearing.
+        val themeMode = ThemeMode.fromStorage(settings.darkTheme)
+        val themeSeed = settingsSeed(settings.seedColor)
 
         // The playlists a signed-in account owns are fetched once at restore; the Library tab's
         // Refresh button calls the same entry point.
@@ -234,39 +248,127 @@ fun main() {
             }
         }
 
-        // "Add to queue" is local and non-interrupting: append in the engine, then mirror its queue.
-        // When nothing is playing the engine starts the first appended track, so the UI replaces its
-        // queue instead of appending to an empty one.
-        val enqueueTracks: (List<TrackRef>) -> Unit = { tracks ->
-            val player = control
-            if (player != null && tracks.isNotEmpty()) {
-                val sync = deviceSync
-                if (sync != null && sync.isRemoteActive && handoffBlockedReason(tracks) == null) {
-                    // The edit lands on the queue that is actually playing, so the two lists stay
-                    // identical instead of this computer growing a list nobody hears.
-                    scope.launch { sync.appendToRemoteQueue(tracks) }
-                } else {
-                    sync?.takeIf { it.isRemoteActive }?.releaseRemote()
-                    val started = player.appendToQueue(tracks)
-                    queue.value = if (started) tracks else queue.value + tracks
-                }
-            }
-        }
         // While a peer is the player, every transport action and the queue view describe the
         // peer's playback, not this computer's paused one.
         val remoteActive = activeDeviceId != null
-        val shownState = if (remoteActive) remoteState else state.value
-        val shownQueue = if (remoteActive) remoteQueue else queue.value
+        // The phone playing while this computer is idle is mirrored, not taken over: the bar shows
+        // its song and position as soon as both apps are open, and the transport drives the phone.
+        val mirroredPlayback =
+            mirrored?.takeIf { !remoteActive && it.state.track != null && state.value?.track == null }
+        val mirrorActive = mirroredPlayback != null
+        // "Add to queue" and "play next" act on the device that is making sound: a row added to
+        // this computer's paused list while a phone plays is a row nobody hears. Both the handed-off
+        // case and the mirrored one edit the peer's own queue, so the row survives its next snapshot.
+        val editQueue: (List<TrackRef>, Boolean) -> Unit = { tracks, playNext ->
+            val player = control
+            if (player != null && tracks.isNotEmpty()) {
+                val sync = deviceSync
+                when {
+                    sync != null && remoteActive && handoffBlockedReason(tracks) == null ->
+                        scope.launch { sync.editRemoteQueue(tracks, playNext) }
+
+                    sync != null && mirrorActive && handoffBlockedReason(tracks) == null ->
+                        scope.launch { sync.editMirroredQueue(tracks, playNext) }
+
+                    else -> {
+                        // Local files cannot travel, and with nothing playing elsewhere the engine
+                        // is the only place the edit can land.
+                        sync?.takeIf { it.isRemoteActive }?.releaseRemote()
+                        if (playNext) {
+                            val started = player.insertNext(tracks)
+                            queue.value = if (started) tracks else player.currentQueue()?.queue ?: queue.value
+                        } else {
+                            val started = player.appendToQueue(tracks)
+                            queue.value = if (started) tracks else queue.value + tracks
+                        }
+                    }
+                }
+            }
+        }
+        val enqueueTracks: (List<TrackRef>) -> Unit = { tracks -> editQueue(tracks, false) }
+        val shownState =
+            when {
+                remoteActive -> remoteState
+                mirroredPlayback != null -> mirroredPlayback.state
+                else -> state.value
+            }
+        val shownQueue =
+            when {
+                remoteActive -> remoteQueue
+                mirroredPlayback != null -> mirrorQueue
+                else -> queue.value
+            }
         // The peer's length comes with its track (the wire's state frame has no duration field),
         // so the slider follows the remote progress bar instead of sitting disabled at 0.
         val shownDuration =
-            if (remoteActive) remoteState?.track?.durationMs ?: 0L else duration.longValue
+            when {
+                remoteActive -> remoteState?.track?.durationMs ?: 0L
+                mirroredPlayback != null -> mirroredPlayback.state.track?.durationMs ?: 0L
+                else -> duration.longValue
+            }
+        // One place decides where a transport click goes, so the bar, the tray and the compact
+        // player cannot each answer "which device is playing" differently.
+        val seekShown: (Long) -> Unit = { position ->
+            when {
+                remoteActive -> scope.launch { deviceSync?.sendRemoteSeek(position) }
+                mirrorActive -> scope.launch { deviceSync?.sendMirrorSeek(position) }
+                else -> control?.seekTo(position)
+            }
+        }
+        val skipShownPrevious: () -> Unit = {
+            when {
+                remoteActive -> scope.launch { deviceSync?.sendRemoteSkipPrevious() }
+                mirrorActive -> scope.launch { deviceSync?.sendMirrorSkipPrevious() }
+                else -> control?.skipPrevious()
+            }
+        }
+        val skipShownNext: () -> Unit = {
+            when {
+                remoteActive -> scope.launch { deviceSync?.sendRemoteSkipNext() }
+                mirrorActive -> scope.launch { deviceSync?.sendMirrorSkipNext() }
+                else -> control?.skipNext()
+            }
+        }
+        val toggleShownPlayback: () -> Unit = {
+            when {
+                remoteActive ->
+                    scope.launch {
+                        if (shownState?.playing == true) deviceSync?.sendRemotePause() else deviceSync?.sendRemotePlay()
+                    }
+
+                mirrorActive ->
+                    scope.launch {
+                        if (shownState?.playing == true) deviceSync?.sendMirrorPause() else deviceSync?.sendMirrorPlay()
+                    }
+
+                shownState?.playing == true -> control?.pause()
+                else -> control?.resume()
+            }
+        }
+        val lyricsProvider = DesktopLyricsProvider.fromStorage(settings.lyricsProvider)
+        val lyrics =
+            remember {
+                DesktopLyricsController(
+                    scope = scope,
+                    // Read at lookup time, so the picker in Settings applies without a restart.
+                    provider = { DesktopLyricsProvider.fromStorage(accountController.settings.lyricsProvider) },
+                )
+            }
+        val lyricsState by lyrics.state.collectAsState()
+        // Keyed on the provider as well as the track: choosing another provider has to refetch
+        // rather than leave the previous one's answer on screen.
+        LaunchedEffect(shownState?.track?.id, lyricsProvider) { lyrics.show(shownState?.track) }
         // The header states where the next click will play, from the same facts the routing uses,
         // so it cannot promise something the click then does differently.
         val devicesLabel =
             playOnIndicator(
-                remoteActive = remoteActive,
-                remoteName = peers.firstOrNull { it.deviceId == activeDeviceId }?.deviceName,
+                remoteActive = remoteActive || mirrorActive,
+                remoteName =
+                    if (mirrorActive) {
+                        mirroredPlayback.deviceName
+                    } else {
+                        peers.firstOrNull { it.deviceId == activeDeviceId }?.deviceName
+                    },
                 // Only advertising peers: `pairedButAbsent()` reads the peer store, and this is
                 // recomputed on every state poll. A paired device that is not here cannot be the
                 // destination anyway.
@@ -310,7 +412,22 @@ fun main() {
             }
         }
 
+        // The red dot on the popout is a close button, so it does what closing the full window
+        // does: hide to the tray while music keeps playing, or quit when there is no tray.
+        val closePlayerWindow: () -> Unit = {
+            when (closeAction(traySupported && control != null)) {
+                CloseAction.HideToTray -> {
+                    compactPlayer = false
+                    windowRef.value?.isVisible = false
+                }
+
+                CloseAction.Quit -> exitApplication()
+            }
+        }
+
         val showWindow: () -> Unit = {
+            // The popout is the same app collapsed, so "show ArchiveTune" expands it again.
+            compactPlayer = false
             windowRef.value?.let { window ->
                 // Deiconify before showing: a window that is still ICONIFIED reappears in the
                 // taskbar minimised instead of coming back, which looks like the menu did nothing.
@@ -352,8 +469,9 @@ fun main() {
             }
 
             ArchiveTuneTheme(
-                mode = ThemeMode.fromStorage(accountController.settings.darkTheme),
-                seed = settingsSeed(accountController.settings.seedColor),
+                mode = themeMode,
+                seed = themeSeed,
+                stickers = StickerDensity.fromStorage(settings.stickerDensity),
             ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     // A Result that resolved to an exception is the one case that cannot show the
@@ -377,42 +495,10 @@ fun main() {
                                         val files = chooseAudioFiles()
                                         if (files.isNotEmpty()) playQueue(filesToTracks(files), 0)
                                     },
-                                    onSeek = { position ->
-                                        if (remoteActive) {
-                                            scope.launch { deviceSync?.sendRemoteSeek(position) }
-                                        } else {
-                                            control?.seekTo(position)
-                                        }
-                                    },
-                                    onPrevious = {
-                                        if (remoteActive) {
-                                            scope.launch { deviceSync?.sendRemoteSkipPrevious() }
-                                        } else {
-                                            control?.skipPrevious()
-                                        }
-                                    },
-                                    onNext = {
-                                        if (remoteActive) {
-                                            scope.launch { deviceSync?.sendRemoteSkipNext() }
-                                        } else {
-                                            control?.skipNext()
-                                        }
-                                    },
-                                    onPlayPause = {
-                                        if (remoteActive) {
-                                            scope.launch {
-                                                if (shownState?.playing == true) {
-                                                    deviceSync?.sendRemotePause()
-                                                } else {
-                                                    deviceSync?.sendRemotePlay()
-                                                }
-                                            }
-                                        } else if (shownState?.playing == true) {
-                                            control?.pause()
-                                        } else {
-                                            control?.resume()
-                                        }
-                                    },
+                                    onSeek = seekShown,
+                                    onPrevious = skipShownPrevious,
+                                    onNext = skipShownNext,
+                                    onPlayPause = toggleShownPlayback,
                                     resolveError = control?.lastResolveError,
                                     startingEngine = control == null,
                                     browse = browse.state,
@@ -426,10 +512,10 @@ fun main() {
                                     },
                                     queue = shownQueue,
                                     onPlayQueueItem = { index ->
-                                        if (remoteActive) {
-                                            scope.launch { deviceSync?.sendRemotePlayIndex(index) }
-                                        } else {
-                                            playQueue(queue.value, index)
+                                        when {
+                                            remoteActive -> scope.launch { deviceSync?.sendRemotePlayIndex(index) }
+                                            mirrorActive -> scope.launch { deviceSync?.sendMirrorPlayIndex(index) }
+                                            else -> playQueue(queue.value, index)
                                         }
                                     },
                                     volume = volume.intValue,
@@ -484,9 +570,21 @@ fun main() {
                                         )
                                     },
                                     compactRows = settings.compactRows,
+                                    swipeActions =
+                                        TrackSwipeActions(
+                                            addToQueue = { track -> editQueue(listOf(track), false) },
+                                            playNext = { track -> editQueue(listOf(track), true) },
+                                            reversed = settings.swipeActionsReversed,
+                                        ),
                                     devicesLabel = devicesLabel,
-                                    devicesRemote = remoteActive,
+                                    devicesRemote = remoteActive || mirrorActive,
                                     onOpenDevices = { showDevices.value = true },
+                                    lyrics = lyricsState,
+                                    onRetryLyrics = lyrics::reload,
+                                    onMinimizePlayer = {
+                                        compactPlayer = true
+                                        windowRef.value?.isVisible = false
+                                    },
                                 )
                             }
                         }
@@ -532,12 +630,20 @@ fun main() {
                             val sync = deviceSync
                             if (sync != null) {
                                 if (choice.deviceId == LOCAL_DEVICE_ID) {
-                                    scope.launch {
-                                        if (sync.reclaimPlayback()) {
-                                            showDevices.value = false
-                                            deviceMessage = null
-                                        } else {
-                                            deviceMessage = "Could not take playback back from that device."
+                                    // "Play here" while only watching the phone means stop watching;
+                                    // there is nothing to pull back, the desktop was never the player.
+                                    if (sync.isMirroring) {
+                                        sync.stopMirror()
+                                        showDevices.value = false
+                                        deviceMessage = null
+                                    } else {
+                                        scope.launch {
+                                            if (sync.reclaimPlayback()) {
+                                                showDevices.value = false
+                                                deviceMessage = null
+                                            } else {
+                                                deviceMessage = "Could not take playback back from that device."
+                                            }
                                         }
                                     }
                                 } else {
@@ -554,6 +660,7 @@ fun main() {
                                 }
                             }
                         },
+                        onFlush = { deviceSync?.flush() },
                         onDismiss = {
                             showDevices.value = false
                             deviceMessage = null
@@ -591,6 +698,23 @@ fun main() {
             }
         }
 
+        // The popout is a second window rather than a shorter bar: minimising hides the full
+        // window and leaves this card, the way the reference player behaves. Both routes back out
+        // (its close dot and its expand button) restore the full window.
+        CompactPlayerWindow(
+            visible = compactPlayer,
+            state = shownState,
+            durationMs = shownDuration,
+            mode = themeMode,
+            seed = themeSeed,
+            stickers = StickerDensity.fromStorage(settings.stickerDensity),
+            onPlayPause = toggleShownPlayback,
+            onPrevious = skipShownPrevious,
+            onNext = skipShownNext,
+            onClose = closePlayerWindow,
+            onExpand = showWindow,
+        )
+
         if (control != null && traySupported) {
             Tray(
                 icon = TrayIconPainter,
@@ -602,38 +726,10 @@ fun main() {
                     Separator()
                     Item(
                         text = playPauseLabel(shownState?.playing == true),
-                        onClick = {
-                            if (remoteActive) {
-                                scope.launch {
-                                    if (shownState?.playing == true) {
-                                        deviceSync?.sendRemotePause()
-                                    } else {
-                                        deviceSync?.sendRemotePlay()
-                                    }
-                                }
-                            } else if (shownState?.playing == true) {
-                                control.pause()
-                            } else {
-                                control.resume()
-                            }
-                        },
+                        onClick = toggleShownPlayback,
                     )
-                    Item(
-                        "Next",
-                        onClick = {
-                            if (remoteActive) scope.launch { deviceSync?.sendRemoteSkipNext() } else control.skipNext()
-                        },
-                    )
-                    Item(
-                        "Previous",
-                        onClick = {
-                            if (remoteActive) {
-                                scope.launch { deviceSync?.sendRemoteSkipPrevious() }
-                            } else {
-                                control.skipPrevious()
-                            }
-                        },
-                    )
+                    Item("Next", onClick = skipShownNext)
+                    Item("Previous", onClick = skipShownPrevious)
                     Separator()
                     Item("Quit", onClick = { exitApplication() })
                 },

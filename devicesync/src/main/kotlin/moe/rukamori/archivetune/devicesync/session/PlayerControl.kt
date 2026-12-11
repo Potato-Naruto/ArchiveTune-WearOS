@@ -45,6 +45,18 @@ interface PlayerControl {
         title: String?,
     )
 
+    /**
+     * Adds [tracks] to the loaded queue at [index], leaving what is playing alone.
+     *
+     * A queue edit made on the controlling device is nearly always an addition ("add to queue",
+     * "play next"). Applying it through [playQueue] re-opens the current stream, which is heard as
+     * a pause mid-song, so an addition is spliced in where it belongs instead.
+     */
+    fun insertIntoQueue(
+        tracks: List<TrackRef>,
+        index: Int,
+    )
+
     /** Current playback, or null when nothing is attached (app gone, service unbound). */
     fun currentState(): DeviceState?
 

@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Minimize
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -75,6 +77,7 @@ import moe.rukamori.archivetune.desktop.account.LibraryState
 import moe.rukamori.archivetune.desktop.account.PlaylistDetailState
 import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
+import moe.rukamori.archivetune.desktop.lyrics.LyricsUiState
 import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
 import moe.rukamori.archivetune.desktop.sort.TrackSortKey
 import moe.rukamori.archivetune.desktop.sort.sortedFor
@@ -90,6 +93,7 @@ enum class DesktopTab {
     Search,
     Library,
     Queue,
+    Lyrics,
     ;
 
     companion object {
@@ -181,9 +185,15 @@ fun DesktopApp(
     searchSortDescending: Boolean = false,
     onSearchSortChange: (TrackSortKey, Boolean) -> Unit = { _, _ -> },
     compactRows: Boolean = false,
+    /** Swipe behaviour for track rows; null leaves rows as plain click targets. */
+    swipeActions: TrackSwipeActions? = null,
     devicesLabel: String? = null,
     devicesRemote: Boolean = false,
     onOpenDevices: () -> Unit = {},
+    lyrics: LyricsUiState = LyricsUiState.Idle,
+    onRetryLyrics: () -> Unit = {},
+    /** Collapses the whole window into the small popout player. */
+    onMinimizePlayer: () -> Unit = {},
 ) {
     Row(modifier = Modifier.fillMaxSize()) {
         ArchiveNavigationRail(
@@ -208,6 +218,8 @@ fun DesktopApp(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                // Behind the list: every other palette composes nothing here.
+                CinnamorollStickers(Modifier.matchParentSize())
                 when (tab) {
                     DesktopTab.Search ->
                         BrowseContent(
@@ -219,6 +231,7 @@ fun DesktopApp(
                             searchSort = searchSort,
                             searchSortDescending = searchSortDescending,
                             onSearchSortChange = onSearchSortChange,
+                            swipeActions = swipeActions,
                         )
 
                     DesktopTab.Library ->
@@ -241,6 +254,7 @@ fun DesktopApp(
                             trackSort = trackSort,
                             trackSortDescending = trackSortDescending,
                             onTrackSortChange = onTrackSortChange,
+                            swipeActions = swipeActions,
                         )
 
                     DesktopTab.Queue ->
@@ -250,6 +264,16 @@ fun DesktopApp(
                             nowPlayingId = state?.track?.id,
                             onPlayQueueItem = onPlayQueueItem,
                             compactRows = compactRows,
+                        )
+
+                    DesktopTab.Lyrics ->
+                        LyricsContent(
+                            lyrics = lyrics,
+                            positionMs = state?.positionMs ?: 0L,
+                            onRetry = onRetryLyrics,
+                            // The same routing the transport uses, so a line clicked while the
+                            // phone is playing seeks the phone.
+                            onSeek = onSeek,
                         )
                 }
             }
@@ -265,6 +289,7 @@ fun DesktopApp(
                 onPrevious = onPrevious,
                 onNext = onNext,
                 onPlayPause = onPlayPause,
+                onMinimize = onMinimizePlayer,
             )
         }
     }
@@ -305,6 +330,12 @@ private fun ArchiveNavigationRail(
             onClick = { onTabChange(DesktopTab.Queue) },
             icon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Queue") },
             label = { Text(if (queueSize > 0) "Queue ($queueSize)" else "Queue") },
+        )
+        NavigationRailItem(
+            selected = tab == DesktopTab.Lyrics,
+            onClick = { onTabChange(DesktopTab.Lyrics) },
+            icon = { Icon(Icons.Rounded.Lyrics, contentDescription = "Lyrics") },
+            label = { Text("Lyrics") },
         )
         Spacer(Modifier.weight(1f))
         NavigationRailItem(
@@ -415,6 +446,7 @@ private fun BrowseContent(
     searchSort: TrackSortKey,
     searchSortDescending: Boolean,
     onSearchSortChange: (TrackSortKey, Boolean) -> Unit,
+    swipeActions: TrackSwipeActions?,
 ) {
     when {
         browse.searching && browse.results.isEmpty() -> CenteredMessage {
@@ -475,6 +507,7 @@ private fun BrowseContent(
                     onPlay = { index -> onPlayResult(visibleResults, index) },
                     nowPlayingId = nowPlayingId,
                     compact = compactRows,
+                    swipeActions = swipeActions,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
@@ -541,6 +574,7 @@ private fun LibraryContent(
     trackSort: TrackSortKey,
     trackSortDescending: Boolean,
     onTrackSortChange: (TrackSortKey, Boolean) -> Unit,
+    swipeActions: TrackSwipeActions?,
 ) {
     when {
         detail != null ->
@@ -556,6 +590,7 @@ private fun LibraryContent(
                 trackSort = trackSort,
                 trackSortDescending = trackSortDescending,
                 onTrackSortChange = onTrackSortChange,
+                swipeActions = swipeActions,
             )
 
         library.needsCookie -> CenteredMessage {
@@ -735,6 +770,7 @@ private fun PlaylistDetailContent(
     trackSort: TrackSortKey,
     trackSortDescending: Boolean,
     onTrackSortChange: (TrackSortKey, Boolean) -> Unit,
+    swipeActions: TrackSwipeActions?,
 ) {
     // The visible list is the played list: "Play all" and a row click both take this exact
     // snapshot, so sorting can never make a row play the track that used to sit at its index.
@@ -863,6 +899,7 @@ private fun PlaylistDetailContent(
                     onPlay = { index -> onPlayTrack(visibleTracks, index) },
                     nowPlayingId = nowPlayingId,
                     compact = compactRows,
+                    swipeActions = swipeActions,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
         }
@@ -945,6 +982,7 @@ private fun NowPlayingBar(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onPlayPause: () -> Unit,
+    onMinimize: () -> Unit,
 ) {
     val playing = state?.playing == true
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -988,6 +1026,9 @@ private fun NowPlayingBar(
                     onNext = onNext,
                     onPlayPause = onPlayPause,
                 )
+                IconButton(onClick = onMinimize) {
+                    Icon(Icons.Rounded.Minimize, contentDescription = "Compact player")
+                }
             }
 
             Row(

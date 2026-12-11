@@ -36,6 +36,8 @@ internal object WearProtocol {
     const val PATH_QUEUE = "/queue"
     const val PATH_QUEUE_ART = "/queue_art"
     const val PATH_PLAY_QUEUE_ITEM = "/play_queue_item"
+    const val PATH_HELLO = "/hello"
+    const val PATH_FLUSH = "/flush"
 
     // Phone -> watch. PATH_STATE is reused for the reply.
     const val PATH_ART = "/art"

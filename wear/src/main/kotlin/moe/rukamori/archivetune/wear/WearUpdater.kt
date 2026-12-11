@@ -17,6 +17,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import java.io.File
 import java.net.HttpURLConnection
@@ -104,6 +105,47 @@ object WearUpdater {
         val installedAt = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
         return release.publishedAtMs > installedAt
     }
+
+    /**
+     * True when [apk] is the same build as, or older than, the installed one. The asset attached to
+     * a release comes from a manual dispatch, so it can trail the build already on the watch; the
+     * installer rejects those as a downgrade and leaves the screen on "Couldn't update".
+     */
+    fun wouldDowngrade(
+        context: Context,
+        apk: File,
+    ): Boolean {
+        val archived = archiveVersionCode(context, apk) ?: return false
+        val installed = installedVersionCode(context)
+        return installed > 0 && archived <= installed
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedVersionCode(context: Context): Int =
+        runCatching {
+            val info =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    context.packageManager.getPackageInfo(context.packageName, 0)
+                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode.toInt() else info.versionCode
+        }.getOrDefault(0)
+
+    @Suppress("DEPRECATION")
+    private fun archiveVersionCode(
+        context: Context,
+        apk: File,
+    ): Int? =
+        runCatching {
+            val info =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.getPackageArchiveInfo(apk.absolutePath, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+                }
+            info?.let { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode.toInt() else it.versionCode }
+        }.getOrNull()
 
     /** Blocking; reports 0..100 when the size is known. */
     fun download(

@@ -29,11 +29,13 @@ import moe.rukamori.archivetune.devicesync.session.HandshakeResult
 import moe.rukamori.archivetune.devicesync.session.HandshakeRole
 import moe.rukamori.archivetune.devicesync.session.InMemoryPeerStore
 import moe.rukamori.archivetune.devicesync.session.LocalDevice
+import moe.rukamori.archivetune.devicesync.session.Peer
 import moe.rukamori.archivetune.devicesync.session.PlayerControl
 import moe.rukamori.archivetune.devicesync.session.QueueSnapshot
 import moe.rukamori.archivetune.devicesync.session.StreamDevicePipe
 import moe.rukamori.archivetune.devicesync.session.TransferOutcome
 import moe.rukamori.archivetune.devicesync.wire.PLATFORM_ANDROID
+import moe.rukamori.archivetune.devicesync.wire.PLATFORM_WINDOWS
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -213,6 +215,16 @@ class DesktopDeviceSyncTest {
                 assertTrue("transfer was not accepted: $outcome", outcome is TransferOutcome.Accepted)
                 assertEquals(listOf("aaaa"), peerPlayer.queue.map { it.id })
 
+                // "Play next" swiped on this window: the row has to land behind the row the phone
+                // is playing, and the queue tab has to show it before the phone's next snapshot.
+                assertTrue(deviceSync.editRemoteQueue(listOf(track("bbbb")), playNext = true))
+                assertEquals(listOf("aaaa", "bbbb"), deviceSync.remoteQueue.value.map { it.id })
+                assertTrue(
+                    "the peer did not adopt the added row",
+                    waitUntil(5_000) { peerPlayer.queue.map { it.id } == listOf("aaaa", "bbbb") },
+                )
+                assertEquals("the phone must keep playing its row", 0, peerPlayer.index)
+
                 // A row added on the controller under the same current track: the player must
                 // adopt the new list without restarting the track it is on.
                 desktopPlayer.replaceQueue(listOf(track("aaaa"), track("cccc")))
@@ -241,6 +253,174 @@ class DesktopDeviceSyncTest {
                 // Everything is released even when an assertion above failed: a peer left parked
                 // in a read would keep runBlocking waiting until the runner gives up.
                 codeWatcher?.cancel()
+                peerSocket.get()?.let { runCatching { it.close() } }
+                peerJob?.cancel()
+                sync?.close()
+                runCatching { peerServer.close() }
+                root.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `queue edits follow a mirrored phone that is playing on its own`() =
+        withMirroredPhone { deviceSync, phonePlayer ->
+            // "Play next" swiped here while the phone plays on its own: the row belongs behind
+            // the phone's current row, and the queue view has to show it.
+            assertTrue(deviceSync.editMirroredQueue(listOf(track("cccc")), playNext = true))
+            assertTrue(
+                "the mirror did not show the added row",
+                waitUntil(5_000) {
+                    deviceSync.mirroredQueue.value.map { it.id } == listOf("aaaa", "bbbb", "cccc")
+                },
+            )
+            assertTrue(
+                "the phone did not adopt the row",
+                waitUntil(5_000) { phonePlayer.queue.map { it.id } == listOf("aaaa", "bbbb", "cccc") },
+            )
+            assertEquals("play next must not move the row the phone is playing", 1, phonePlayer.index)
+        }
+
+    @Test
+    fun `add to queue on a mirrored phone lands at the end of its list`() =
+        withMirroredPhone { deviceSync, phonePlayer ->
+            assertTrue(deviceSync.editMirroredQueue(listOf(track("dddd")), playNext = false))
+            assertTrue(
+                "the row did not land at the end of the phone's queue",
+                waitUntil(5_000) {
+                    phonePlayer.queue.map { it.id } == listOf("aaaa", "bbbb", "dddd")
+                },
+            )
+            assertTrue(
+                "the queue view did not show the added row",
+                deviceSync.mirroredQueue.value.map { it.id } == listOf("aaaa", "bbbb", "dddd"),
+            )
+            assertEquals("adding to the queue must not move the phone's row", 1, phonePlayer.index)
+        }
+
+    /**
+     * A desktop mirroring a phone that plays on its own.
+     *
+     * Pinned both ways, which is the only state in which the desktop dials a peer by itself: an
+     * unpinned pair would need a prompt the watch-only path has no way to show. The phone answers
+     * with what its heartbeat sends while playing — a state frame, then the queue.
+     */
+    private fun withMirroredPhone(body: suspend (DesktopDeviceSync, FakePlayerControl) -> Unit) =
+        runBlocking {
+            val root = Files.createTempDirectory("archivetune-desktop-mirror").toFile()
+            val peerServer = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            val peerSocket = java.util.concurrent.atomic.AtomicReference<Socket?>(null)
+            var peerJob: Job? = null
+            var sync: DesktopDeviceSync? = null
+            try {
+                val accountStore =
+                    DesktopAccountStore(root).apply {
+                        saveSession(StoredSession(cookie = "cookie", accountHandle = ACCOUNT_HANDLE))
+                    }
+                val store = DesktopDeviceStore(root)
+                val phoneIdentity = Identity.generate()
+                store.peerStore.pin(
+                    Peer(
+                        deviceId = "phone-1",
+                        deviceName = "Pixel",
+                        platform = PLATFORM_ANDROID,
+                        publicKey = phoneIdentity.publicKey,
+                    ),
+                )
+                val phonePeers =
+                    InMemoryPeerStore(
+                        listOf(
+                            Peer(
+                                deviceId = store.deviceId,
+                                deviceName = store.deviceName,
+                                platform = PLATFORM_WINDOWS,
+                                publicKey = store.identity.publicKey,
+                            ),
+                        ),
+                    )
+                // The phone is the player and was never handed anything: its own queue, its own index.
+                val phonePlayer =
+                    FakePlayerControl(oldTrack = null).apply {
+                        playQueue(listOf(track("aaaa"), track("bbbb")), index = 1, positionMs = 30_000L, title = null)
+                    }
+                peerJob =
+                    launch(Dispatchers.IO) {
+                        val client = peerServer.accept()
+                        peerSocket.set(client)
+                        val pipe = StreamDevicePipe(client.getInputStream(), client.getOutputStream())
+                        val result =
+                            Handshake(
+                                localDevice =
+                                    LocalDevice(
+                                        deviceId = "phone-1",
+                                        deviceName = "Pixel",
+                                        platform = PLATFORM_ANDROID,
+                                        groupTag = groupTag(ACCOUNT_HANDLE),
+                                    ),
+                                identity = phoneIdentity,
+                                peerStore = phonePeers,
+                            ).run(pipe, HandshakeRole.RESPONDER)
+                        if (result !is HandshakeResult.Authenticated) return@launch
+                        val session =
+                            DeviceSession(
+                                pipe = pipe,
+                                sink = ControlPlaybackSink(phonePlayer),
+                                queueProvider = { phonePlayer.currentQueue() },
+                                peerMaxTracks = result.peerMaxTracks,
+                            )
+                        var version = 0
+                        launch {
+                            while (true) {
+                                val snapshot = phonePlayer.currentQueue() ?: break
+                                val state =
+                                    DeviceState(
+                                        track = snapshot.queue[snapshot.index],
+                                        index = snapshot.index,
+                                        positionMs = snapshot.positionMs,
+                                        playing = true,
+                                        queueLength = snapshot.queue.size,
+                                    )
+                                session.sendState(state)
+                                session.sendQueueSnapshot(state, snapshot.queue, ++version)
+                                kotlinx.coroutines.delay(300)
+                            }
+                        }
+                        session.runRemoteLoop()
+                    }
+
+                val discovery = RecordingDiscovery()
+                val deviceSync =
+                    DesktopDeviceSync(
+                        control = FakePlayerControl(oldTrack = null),
+                        store = store,
+                        accountStore = accountStore,
+                        discovery = discovery,
+                    )
+                sync = deviceSync
+                deviceSync.start().getOrThrow()
+                discovery.announce(
+                    DiscoveredDevice(
+                        deviceId = "phone-1",
+                        deviceName = "Pixel",
+                        platform = PLATFORM_ANDROID,
+                        groupTag = groupTag(ACCOUNT_HANDLE),
+                        address = "127.0.0.1",
+                        port = peerServer.localPort,
+                        serviceName = "archivetune-phone",
+                    ),
+                )
+
+                assertTrue(
+                    "the phone's playback was never mirrored",
+                    waitUntil(10_000) {
+                        deviceSync.isMirroring &&
+                            deviceSync.mirrored.value != null &&
+                            deviceSync.mirroredQueue.value.size == 2
+                    },
+                )
+                assertEquals("a mirror must not take playback over", null, deviceSync.activeDeviceId.value)
+
+                body(deviceSync, phonePlayer)
+            } finally {
                 peerSocket.get()?.let { runCatching { it.close() } }
                 peerJob?.cancel()
                 sync?.close()
@@ -318,6 +498,16 @@ class DesktopDeviceSyncTest {
         ) {
             queue = tracks
             this.index = index
+        }
+
+        override fun insertIntoQueue(
+            tracks: List<TrackRef>,
+            index: Int,
+        ) {
+            if (queue.isEmpty()) return
+            val at = index.coerceIn(0, queue.size)
+            queue = queue.take(at) + tracks + queue.drop(at)
+            if (at <= this.index) this.index += tracks.size
         }
 
         /** An edit from the UI: a new list under the same current track, the way the queue panel does it. */

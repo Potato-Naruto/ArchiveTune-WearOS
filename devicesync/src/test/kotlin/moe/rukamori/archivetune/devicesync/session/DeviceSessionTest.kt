@@ -650,6 +650,40 @@ class DeviceSessionTest {
     }
 
     @Test
+    fun `a row added ahead of the playing one is spliced in without restarting it`() {
+        runBlocking {
+            val (controllerPipe, playerPipe) = inMemoryPipePair()
+            val playerSink = RecordingSink()
+            val player =
+                DeviceSession(
+                    pipe = playerPipe,
+                    sink = playerSink,
+                    queueProvider = { QueueSnapshot(queue, 1, 42_000, true) },
+                )
+            val controller = DeviceSession(controllerPipe, RecordingSink())
+            val added = track("d4", "Delta", 4_000)
+            // "Play next": the new row sits directly behind the one that is playing.
+            val edited = listOf(queue[0], queue[1], added, queue[2])
+
+            val loop = async { player.runRemoteLoop() }
+            controller.sendQueueSet(
+                state = DeviceState(track = queue[1], index = 1, positionMs = 42_000, playing = true, queueLength = 4),
+                tracks = edited,
+                version = 11,
+            )
+            withTimeout(2_000) { while (playerSink.lastInsert == null) yield() }
+
+            val insert = checkNotNull(playerSink.lastInsert)
+            assertEquals("the row must land behind the one playing", 2, insert.index)
+            assertEquals(listOf(added.id), insert.tracks.map { it.id })
+            assertNull("a pure insert must not re-queue the song", playerSink.lastPlay)
+
+            controllerPipe.send(Bye(reason = "done"))
+            loop.join()
+        }
+    }
+
+    @Test
     fun `a queue edit that drops the current track starts at the top`() {
         runBlocking {
             val (controllerPipe, playerPipe) = inMemoryPipePair()
@@ -868,9 +902,15 @@ class DeviceSessionTest {
         val index: Int,
     )
 
+    private data class InsertCall(
+        val tracks: List<TrackRef>,
+        val index: Int,
+    )
+
     private class RecordingSink : PlaybackSink {
         val calls = mutableListOf<String>()
         var lastPlay: PlayCall? = null
+        var lastInsert: InsertCall? = null
         var playReturnedAt: Long? = null
         var pausedAt: Long? = null
         var pauseCount = 0
@@ -884,6 +924,14 @@ class DeviceSessionTest {
             lastPlay = PlayCall(track, positionMs, queue, index)
             calls += "play:${track.id}"
             playReturnedAt = System.nanoTime()
+        }
+
+        override suspend fun insert(
+            tracks: List<TrackRef>,
+            index: Int,
+        ) {
+            lastInsert = InsertCall(tracks, index)
+            calls += "insert:${tracks.size}@$index"
         }
 
         override suspend fun pause() {

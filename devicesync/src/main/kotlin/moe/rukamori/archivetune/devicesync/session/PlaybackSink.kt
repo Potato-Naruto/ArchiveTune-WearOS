@@ -30,11 +30,12 @@ data class DeviceState(
  * engine to this; the desktop maps it onto its mpv controller, Android onto `PlayerConnection`
  * plus `ImmersivePlayerRepository`.
  *
- * Deliberately no volume and no fine-grained queue surgery: no deleting a single row, no remote
- * reordering, nothing that quietly rewrites a shuffle. A peer may *replace* the whole queue — an
- * edit made on the device the user is looking at — and [play] already is that operation, keeping
- * the current track where it survived the edit. Transfer, the five transport actions and that
- * one whole-list replace are the contract (see the spec's non-goals).
+ * Deliberately no volume and no row-level surgery beyond [insert]: no deleting a single row, no
+ * remote reordering, nothing that quietly rewrites a shuffle. A peer may replace the whole queue —
+ * an edit made on the device the user is looking at — and [play] already is that operation, keeping
+ * the current track where it survived the edit. An addition is [insert], which leaves the playing
+ * stream open. Transfer, the five transport actions, [insert] and the whole-list replace are the
+ * contract (see the spec's non-goals).
  */
 interface PlaybackSink {
     /**
@@ -48,6 +49,17 @@ interface PlaybackSink {
         track: TrackRef,
         positionMs: Long,
         queue: List<TrackRef>,
+        index: Int,
+    )
+
+    /**
+     * Splice [tracks] into the loaded queue at [index], leaving playback and position untouched.
+     *
+     * [play] remains the operation for a new list; this is only for an edit that adds rows, where
+     * rebuilding the queue would be heard as a pause in the song that is playing.
+     */
+    suspend fun insert(
+        tracks: List<TrackRef>,
         index: Int,
     )
 

@@ -104,6 +104,18 @@ class DesktopAccountStoreTest {
     }
 
     @Test
+    fun `sticker density survives a reload and defaults to subtle`() {
+        val root = folder.newFolder("sticker-store")
+        val store = DesktopAccountStore(root)
+
+        assertEquals("subtle", DesktopSettings().stickerDensity)
+
+        store.saveSettings(DesktopSettings(stickerDensity = "off"))
+
+        assertEquals("off", store.loadSettings().stickerDensity)
+    }
+
+    @Test
     fun `saving settings does not disturb the stored session`() {
         val store = DesktopAccountStore(folder.root)
         val session = StoredSession(refreshToken = "1//refresh", accountName = "A Name")

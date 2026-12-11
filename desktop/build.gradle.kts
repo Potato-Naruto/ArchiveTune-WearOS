@@ -6,6 +6,10 @@
  * Portions © vossgraves — github.com/vossgraves
  */
 
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
+
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.compose.multiplatform)
@@ -62,6 +66,11 @@ dependencies {
     implementation(libs.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(project(":devicesync"))
+    // Lyrics are fetched from LrcLib here, which is the same client the phone's provider chain
+    // uses. That module is a plain JVM library, so the desktop can call it directly.
+    implementation(project(":lyrics:lrclib"))
+    // The second selectable lyrics provider; also a plain JVM library shared with the phone.
+    implementation(project(":musixmatch"))
     // :core is a plain kotlin("jvm") module, so everything in it is JVM-usable by construction:
     // it cannot reference android.* at all. That is where YouTube.player() and the n-param/PO-token
     // stream resolution already live.
@@ -213,6 +222,132 @@ compose.desktop {
         }
     }
 }
+
+/**
+ * Smoke check that the Windows installer carries the build that was just compiled.
+ *
+ * An MSI once shipped a jar from before the last changes while `packageMsi` reported success, so
+ * this goes through msiexec rather than trusting the build directory. `/a` is an administrative
+ * install: it lays the files out exactly as the installer would, but in a scratch directory instead
+ * of `%LOCALAPPDATA%`. That is deliberate — Windows refuses a normal install of the same version
+ * while another copy is present (error 1638), and uninstalling the user's app to run a check is not
+ * something a verification task should do.
+ *
+ * Two comparisons, each catching a different staleness: the extracted jar must hash-match the app
+ * image the installer was built from, and a class inside it must byte-match the current compile,
+ * which catches an image that was packaged before the latest source change.
+ *
+ * Both the MSI copy and the scratch tree live in the system temp directory: an administrative
+ * install whose target was on a non-local drive produced no output and never returned.
+ */
+val verifyMsiInstall by
+    tasks.registering {
+        group = "verification"
+        description = "Installs the packaged MSI into a scratch directory and checks its jar is the current build."
+
+        dependsOn("packageMsi")
+
+        onlyIf {
+            val onWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+            if (!onWindows) logger.lifecycle("[msi] skipped: the installer is Windows-only")
+            onWindows
+        }
+
+        doLast {
+            fun sha256(file: File): String =
+                MessageDigest.getInstance("SHA-256")
+                    .digest(file.readBytes())
+                    .joinToString("") { "%02x".format(it) }
+
+            // `desktop-jvm-<version>.jar` is the Compose dependency and shares the prefix, so the
+            // project jar is matched by its hashed file name instead.
+            val projectJar = Regex("""desktop-[0-9a-f]{16,}\.jar${'$'}""")
+
+            fun findJar(root: File): File? =
+                root.walkTopDown().firstOrNull {
+                    it.isFile && it.parentFile?.name == "app" && projectJar.matches(it.name)
+                }
+
+            val buildDir = layout.buildDirectory.get().asFile
+            val msi =
+                buildDir
+                    .resolve("compose/binaries/main/msi")
+                    .listFiles { it.isFile && it.extension.equals("msi", ignoreCase = true) }
+                    ?.maxByOrNull { it.lastModified() }
+                    ?: throw GradleException("[msi] no installer under build/compose/binaries/main/msi - run packageMsi first")
+
+            val imageJar =
+                findJar(buildDir.resolve("compose/binaries/main/app"))
+                    ?: throw GradleException("[msi] no app-image jar to compare the installer against")
+
+            val scratch = File(System.getProperty("java.io.tmpdir"), "archivetune-msi-smoke")
+            scratch.deleteRecursively()
+            scratch.mkdirs()
+            val msiCopy = msi.copyTo(File(scratch, msi.name), overwrite = true)
+            val extract = File(scratch, "extract")
+            val log = File(scratch, "msiexec.log")
+
+            val msiexec = File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32\\msiexec.exe")
+            val process =
+                ProcessBuilder(
+                    msiexec.absolutePath,
+                    "/a",
+                    msiCopy.absolutePath,
+                    "/qn",
+                    "TARGETDIR=${extract.absolutePath}",
+                    "/l*v",
+                    log.absolutePath,
+                )
+                    .redirectErrorStream(true)
+                    .start()
+            val finished = process.waitFor(5, TimeUnit.MINUTES)
+            val output = process.inputStream.readBytes().decodeToString()
+            if (!finished) {
+                process.destroyForcibly()
+                throw GradleException("[msi] msiexec /a did not finish within five minutes (log: $log)")
+            }
+            if (process.exitValue() != 0) {
+                throw GradleException("[msi] msiexec /a failed (${process.exitValue()}): $output (log: $log)")
+            }
+
+            val installedJar =
+                findJar(extract)
+                    ?: throw GradleException("[msi] the installer laid out no app jar under $extract (log: $log)")
+
+            val installedHash = sha256(installedJar)
+            val imageHash = sha256(imageJar)
+            if (installedHash != imageHash) {
+                throw GradleException(
+                    "[msi] ${installedJar.name} in the installer (${installedHash.take(12)}...) differs from " +
+                        "the app image it was built from (${imageHash.take(12)}...) - repackage with packageMsi",
+                )
+            }
+
+            val marker = "moe/rukamori/archivetune/desktop/MainKt.class"
+            val compiled = buildDir.resolve("classes/kotlin/main/$marker")
+            val zip = ZipFile(installedJar)
+            try {
+                val entry =
+                    zip.getEntry(marker)
+                        ?: throw GradleException("[msi] ${installedJar.name} has no $marker")
+                if (!zip.getInputStream(entry).readBytes().contentEquals(compiled.readBytes())) {
+                    throw GradleException(
+                        "[msi] ${installedJar.name} was packaged before the current sources - rebuild and repackage",
+                    )
+                }
+            } finally {
+                zip.close()
+            }
+
+            logger.lifecycle(
+                "[msi] ${msi.name} carries ${installedJar.name} (${installedHash.take(12)}...), " +
+                    "matching the current build",
+            )
+            // The extracted tree is a few hundred megabytes; it is only worth keeping when the
+            // check failed and someone wants to look inside it.
+            scratch.deleteRecursively()
+        }
+    }
 
 tasks.test {
     // Network-gated tests must be able to see the flag. A long-lived Gradle daemon keeps the

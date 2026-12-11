@@ -134,6 +134,38 @@ class DesktopDeviceSync(
     @Volatile
     private var activeSender: ActiveSender? = null
 
+    /** The peer's playback while this desktop only watches it, or null. */
+    data class MirroredPlayback(
+        val deviceId: String,
+        val deviceName: String,
+        val state: DeviceState,
+    )
+
+    private val _mirrored = MutableStateFlow<MirroredPlayback?>(null)
+    val mirrored: StateFlow<MirroredPlayback?> = _mirrored.asStateFlow()
+
+    private val _mirroredQueue = MutableStateFlow<List<TrackRef>>(emptyList())
+    val mirroredQueue: StateFlow<List<TrackRef>> = _mirroredQueue.asStateFlow()
+
+    @Volatile
+    private var mirror: MirrorSession? = null
+
+    /**
+     * A watch-only connection: authenticated like any other session, but no queue is ever offered
+     * over it, so the phone keeps playing and this desktop just follows it.
+     */
+    private class MirrorSession(
+        val peerId: String,
+        val socket: Socket,
+        val session: DeviceSession,
+        val loop: Job,
+    )
+
+    /** One attempt per advertised endpoint: a peer that refused is not redialled every mDNS tick. */
+    private val mirrorAttempts = ConcurrentHashMap.newKeySet<String>()
+
+    val isMirroring: Boolean get() = mirror != null
+
     private class ActiveSender(
         val peerId: String,
         val socket: Socket,
@@ -201,6 +233,7 @@ class DesktopDeviceSync(
         acceptJob?.cancel()
         acceptJob = null
 
+        stopMirror()
         activeSender?.let(::closeSender)
         activeSender = null
         _activeDeviceId.value = null
@@ -361,22 +394,56 @@ class DesktopDeviceSync(
     }
 
     /**
-     * Appends [tracks] to the peer's queue without interrupting its current track.
+     * Adds [tracks] to the peer's queue: at its end, or directly behind the row it is playing when
+     * [playNext].
      *
-     * The edit travels as a `queueSet` snapshot, which the player applies by keeping the track it
-     * is playing — the same frame a reorder uses. Appending here instead of locally is what keeps
-     * the two queues identical while the other device owns playback.
+     * The list is built from the mirror, not from this computer's queue, because the peer's list is
+     * the one being heard; a frame built from a paused local queue would replace it. On success the
+     * mirror is spliced too, so the Queue tab shows the row immediately and a second edit made
+     * before the peer's next snapshot builds on this one instead of overwriting it.
      */
-    suspend fun appendToRemoteQueue(tracks: List<TrackRef>): Boolean {
+    suspend fun editRemoteQueue(
+        tracks: List<TrackRef>,
+        playNext: Boolean,
+    ): Boolean {
         val sender = activeSender ?: return false
         val state = _remoteState.value ?: return false
-        if (tracks.isEmpty()) return false
-        val merged = _remoteQueue.value + tracks
-        if (merged.isEmpty()) return false
+        val current = _remoteQueue.value
+        // An empty mirror would turn the edit into a one-track queue and wipe the peer's list.
+        if (tracks.isEmpty() || current.isEmpty()) return false
+        val merged = mergeRemoteEdit(current, tracks, state.index, playNext)
         val version = editVersion.incrementAndGet()
-        return runCatching {
-            sender.session.sendQueueSet(state.copy(queueLength = merged.size), merged, version)
-        }.isSuccess
+        val sent =
+            runCatching {
+                sender.session.sendQueueSet(state.copy(queueLength = merged.size), merged, version)
+            }.isSuccess
+        if (sent) _remoteQueue.value = merged
+        return sent
+    }
+
+    /**
+     * The same edit on a peer this desktop is only watching.
+     *
+     * The phone playing on its own is mirrored here rather than taken over, so its queue is the
+     * one an "add to queue" or "play next" belongs in — this computer's paused list is not.
+     */
+    suspend fun editMirroredQueue(
+        tracks: List<TrackRef>,
+        playNext: Boolean,
+    ): Boolean {
+        val active = mirror ?: return false
+        val shown = _mirrored.value ?: return false
+        val current = _mirroredQueue.value
+        // Same guard as the handed-off case: never replace a queue we have not mirrored yet.
+        if (tracks.isEmpty() || current.isEmpty()) return false
+        val merged = mergeRemoteEdit(current, tracks, shown.state.index, playNext)
+        val version = editVersion.incrementAndGet()
+        val sent =
+            runCatching {
+                active.session.sendQueueSet(shown.state.copy(queueLength = merged.size), merged, version)
+            }.isSuccess
+        if (sent) _mirroredQueue.value = merged
+        return sent
     }
 
     /** Plays a row of the mirrored queue on the peer without replacing that queue. */
@@ -425,6 +492,127 @@ class DesktopDeviceSync(
 
     /** Ends the outgoing session without asking for the queue back: the user started new music here. */
     fun releaseRemote() = closeActiveSender()
+
+    // ---- watching a peer ---------------------------------------------------
+
+    /**
+     * Watches a paired peer's playback without taking it over.
+     *
+     * This is what makes the phone's progress visible as soon as both apps are open: the phone
+     * pushes a state frame every second to any authenticated peer, so a watch-only session needs
+     * no protocol of its own. Only an already-pinned peer is dialled, so opening the app can never
+     * raise a pairing prompt by itself — pairing stays an explicit act in the device picker — and a
+     * failed attempt is remembered rather than retried on every discovery event.
+     */
+    private fun maybeMirror(device: DiscoveredDevice) {
+        if (store.peerStore.pinned(device.deviceId) == null) return
+        if (mirror != null || activeSender != null || acceptedSockets.isNotEmpty()) return
+        if (!mirrorAttempts.add("${device.deviceId}@${device.address}:${device.port}")) return
+        scope.launch { runCatching { mirrorTo(device) } }
+    }
+
+    private suspend fun mirrorTo(device: DiscoveredDevice) {
+        val socket =
+            withContext(Dispatchers.IO) {
+                Socket().apply { connect(InetSocketAddress(device.address, device.port), CONNECT_TIMEOUT_MS) }
+            }
+        val pipe = StreamDevicePipe(socket.getInputStream(), socket.getOutputStream())
+        val authenticated =
+            Handshake(
+                localDevice = localDevice(),
+                identity = store.identity,
+                peerStore = store.peerStore,
+            ).run(pipe, HandshakeRole.INITIATOR)
+        if (authenticated !is HandshakeResult.Authenticated) {
+            runCatching { socket.close() }
+            return
+        }
+
+        val session =
+            DeviceSession(
+                pipe = pipe,
+                sink = sink,
+                queueProvider = { control.currentQueue() },
+                peerMaxTracks = authenticated.peerMaxTracks,
+                nextSnapshotVersion = { editVersion.incrementAndGet() },
+            )
+        // Lazy so the session is registered before its first frame is published: an edit that
+        // arrives while the loop is already running has to find the session it belongs to.
+        val loop =
+            scope.launch(start = CoroutineStart.LAZY) {
+                session.runControllerLoop(
+                    onState = { state ->
+                        _mirrored.value = MirroredPlayback(device.deviceId, device.deviceName, state)
+                    },
+                    onQueue = { _mirroredQueue.value = it },
+                )
+                // The peer went away. Only clear the display if this is still the session behind
+                // it; a newer connection may have replaced it while this one was closing.
+                if (mirror?.session === session) {
+                    mirror = null
+                    _mirrored.value = null
+                    _mirroredQueue.value = emptyList()
+                    runCatching { socket.close() }
+                }
+            }
+        mirror = MirrorSession(device.deviceId, socket, session, loop)
+        loop.start()
+    }
+
+    /** Stops following the peer without disturbing its playback. */
+    fun stopMirror() {
+        val active = mirror ?: return
+        mirror = null
+        _mirrored.value = null
+        _mirroredQueue.value = emptyList()
+        active.loop.cancel()
+        scope.launch { runCatching { active.session.sayGoodbye("mirror_stopped") } }
+        runCatching { active.socket.close() }
+    }
+
+    /** Drives the watched device; the transport is the same one a transfer would have given. */
+    suspend fun sendMirrorCommand(
+        action: String,
+        positionMs: Long? = null,
+        index: Int? = null,
+    ): Boolean {
+        val active = mirror ?: return false
+        return runCatching { active.session.sendCommand(action, positionMs, index) }.isSuccess
+    }
+
+    suspend fun sendMirrorPlay(): Boolean = sendMirrorCommand(ACTION_PLAY)
+
+    suspend fun sendMirrorPause(): Boolean = sendMirrorCommand(ACTION_PAUSE)
+
+    suspend fun sendMirrorSkipNext(): Boolean = sendMirrorCommand(ACTION_SKIP_NEXT)
+
+    suspend fun sendMirrorSkipPrevious(): Boolean = sendMirrorCommand(ACTION_SKIP_PREV)
+
+    suspend fun sendMirrorSeek(positionMs: Long): Boolean = sendMirrorCommand(ACTION_SEEK, positionMs)
+
+    suspend fun sendMirrorPlayIndex(index: Int): Boolean =
+        sendMirrorCommand(moe.rukamori.archivetune.devicesync.wire.ACTION_PLAY_INDEX, index = index)
+
+    /**
+     * Forgets every pairing and drops every open session, so the next connection has to be
+     * approved again.
+     *
+     * The counterpart of the watch app's "Reset connection": stale approvals and half-dead
+     * sessions are the state that makes a device look paired but silently refuse to connect, and
+     * there was no way to clear it short of editing `devices.json`.
+     */
+    fun flush() {
+        stopMirror()
+        closeActiveSender()
+        acceptedSockets.toList().forEach { runCatching { it.close() } }
+        acceptedSockets.clear()
+        store.peerStore.all().forEach { store.peerStore.forget(it.deviceId) }
+        mirrorAttempts.clear()
+        _peers.update { list -> list.map { it.copy(paired = false) } }
+        _mirrored.value = null
+        _mirroredQueue.value = emptyList()
+        _discoveryError.value = null
+    }
 
     fun forget(deviceId: String) {
         store.peerStore.forget(deviceId)
@@ -722,6 +910,7 @@ class DesktopDeviceSync(
                 paired = pinned,
             )
         _peers.update { list -> list.filterNot { it.deviceId == device.deviceId } + peer }
+        maybeMirror(device)
     }
 
     private fun onServiceLost(serviceName: String) {
@@ -793,4 +982,22 @@ class DesktopDeviceSync(
         const val APPROVAL_WAIT_MS = 120_000L
         const val PULL_TIMEOUT_MS = 8_000L
     }
+}
+
+/**
+ * Where an edit made here lands in the peer's queue: behind the playing row for "play next", at
+ * the end for "add to queue".
+ *
+ * The same rule the phone applies to its own edits, so a swipe on either device lands the same
+ * way. The index is clamped because the mirror can be one heartbeat behind the player.
+ */
+internal fun mergeRemoteEdit(
+    current: List<TrackRef>,
+    tracks: List<TrackRef>,
+    currentIndex: Int,
+    playNext: Boolean,
+): List<TrackRef> {
+    if (tracks.isEmpty()) return current
+    val at = if (playNext) (currentIndex + 1).coerceIn(0, current.size) else current.size
+    return current.toMutableList().apply { addAll(at, tracks) }
 }

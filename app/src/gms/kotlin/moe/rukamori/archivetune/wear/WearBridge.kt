@@ -91,7 +91,11 @@ internal object WearBridge {
     private var idleJob: Job? = null
     private var publishJob: Job? = null
     private var artJob: Job? = null
-    private var sentArtKey: String? = null
+    // Which artwork each watch already has, so a heartbeat that changes nothing sends nothing.
+    private val nodeArtKey = HashMap<String, String?>()
+    // Key whose artwork could not be loaded; retrying it on every heartbeat would only repeat the
+    // failure.
+    private var failedArtKey: String? = null
     private var queueDirty = false
 
     /** Runs a request that only reads, without holding up the commands queued behind it. */
@@ -174,7 +178,25 @@ internal object WearBridge {
                 WearProtocol.PATH_STATE -> {
                     subscribers[nodeId] = SystemClock.elapsedRealtime()
                     send(appContext, nodeId, WearProtocol.PATH_STATE, stateJson(appContext, browser))
-                    sendArt(appContext, browser, force = true)
+                    sendArt(appContext, browser)
+                }
+
+                // The watch announces itself when it opens, so the phone does not wait for the
+                // next heartbeat to start pushing state.
+                WearProtocol.PATH_HELLO -> {
+                    subscribers[nodeId] = SystemClock.elapsedRealtime()
+                    send(appContext, nodeId, WearProtocol.PATH_STATE, stateJson(appContext, browser))
+                    send(appContext, nodeId, WearProtocol.PATH_QUEUE_RESULT, queueJson(browser))
+                    sendArt(appContext, browser, only = nodeId)
+                }
+
+                // Drops the pairing and everything cached against it: the next /hello starts over.
+                WearProtocol.PATH_FLUSH -> {
+                    subscribers.clear()
+                    nodeArtKey.clear()
+                    failedArtKey = null
+                    browser.release()
+                    this@WearBridge.browser = null
                 }
 
                 WearProtocol.PATH_QUEUE -> {
@@ -283,7 +305,7 @@ internal object WearBridge {
                         scope.launch {
                             delay(100)
                             publishState(context)
-                            sendArt(context, connected, force = false)
+                            sendArt(context, connected)
                             if (queueDirty) {
                                 queueDirty = false
                                 val queue = queueJson(connected)
@@ -305,11 +327,14 @@ internal object WearBridge {
                     delay(SUBSCRIBER_TTL_MS)
                     val cutoff = SystemClock.elapsedRealtime() - SUBSCRIBER_TTL_MS
                     subscribers.values.removeAll { it < cutoff }
+                    // A watch dropped here has to be sent the cover again when it comes back.
+                    nodeArtKey.keys.retainAll(subscribers.keys)
                     if (subscribers.isEmpty()) break
                 }
                 browser?.release()
                 browser = null
-                sentArtKey = null
+                nodeArtKey.clear()
+                failedArtKey = null
             }
     }
 
@@ -574,21 +599,38 @@ internal object WearBridge {
             .toByteArray(Charsets.UTF_8)
     }
 
+    /**
+     * Sends the current cover to the watches that do not have it yet, or to [only] when a watch
+     * says it has none. Each watch is remembered separately, so a heartbeat from one that already
+     * shows this artwork costs nothing.
+     */
     private fun sendArt(
         context: Context,
         browser: MediaBrowser,
-        force: Boolean,
+        only: String? = null,
     ) {
         val metadata = browser.mediaMetadata
         val source: Any? = metadata.artworkUri ?: metadata.artworkData
         val key = metadata.artworkUri?.toString() ?: metadata.artworkData?.contentHashCode()?.toString()
-        if (!force && key == sentArtKey) return
-        sentArtKey = key
+        val targets = if (only != null) listOf(only) else subscribers.keys.filter { nodeArtKey[it] != key }
+        if (targets.isEmpty() || (key != null && key == failedArtKey)) return
         artJob?.cancel()
         artJob =
             scope.launch {
-                val bytes = source?.let { loadArt(context, it) } ?: ByteArray(0)
-                subscribers.keys.forEach { send(context, it, WearProtocol.PATH_ART, bytes) }
+                val bytes = source?.let { loadArt(context, it) }
+                if (bytes == null && source != null) {
+                    // Remembered so a broken artwork URL is retried when the track changes, not on
+                    // every heartbeat of this one.
+                    failedArtKey = key
+                    return@launch
+                }
+                val payload = bytes ?: ByteArray(0)
+                targets.forEach { node ->
+                    // Recorded only once the bytes exist: a superseded or failed load must not
+                    // mark the cover as delivered, or that track stays blank.
+                    nodeArtKey[node] = key
+                    send(context, node, WearProtocol.PATH_ART, payload)
+                }
             }
     }
 

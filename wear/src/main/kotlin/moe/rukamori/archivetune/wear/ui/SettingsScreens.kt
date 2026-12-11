@@ -205,6 +205,19 @@ fun SettingsScreen(
                 }
             }
 
+            item { ListHeader { Text(stringResource(R.string.connection)) } }
+            item {
+                Button(
+                    onClick = viewModel::flush,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.filledTonalButtonColors(),
+                    icon = { Icon(painterResource(R.drawable.sync), contentDescription = null) },
+                    secondaryLabel = { Text(stringResource(R.string.reset_connection_hint)) },
+                ) {
+                    Text(stringResource(R.string.reset_connection))
+                }
+            }
+
             item { ListHeader { Text(stringResource(R.string.updates)) } }
             item {
                 val busy =

@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import moe.rukamori.archivetune.desktop.account.AccountState
 import moe.rukamori.archivetune.desktop.account.DesktopSettings
+import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsProvider
 
 /**
  * The appearance/account sheet, mirroring the phone's settings vocabulary.
@@ -139,6 +140,45 @@ fun SettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // Only the Cinnamoroll palette has stickers, so the control appears with it
+                    // rather than sitting there doing nothing for the other six.
+                    if (settingsSeed(settings.seedColor) == CinnamorollSeed) {
+                        Spacer(Modifier.height(12.dp))
+                        Text("Cinnamoroll stickers", style = MaterialTheme.typography.bodyLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StickerDensity.entries.forEach { density ->
+                                FilterChip(
+                                    selected = StickerDensity.fromStorage(settings.stickerDensity) == density,
+                                    onClick = { onSettingsChange(settings.copy(stickerDensity = density.storageKey)) },
+                                    label = { Text(density.label) },
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Clouds, hearts and the mascot drawn in this palette. Off keeps the colours only.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                SettingsSection("Lyrics") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DesktopLyricsProvider.entries.forEach { provider ->
+                            FilterChip(
+                                selected = DesktopLyricsProvider.fromStorage(settings.lyricsProvider) == provider,
+                                onClick = { onSettingsChange(settings.copy(lyricsProvider = provider.storageKey)) },
+                                label = { Text(provider.label) },
+                            )
+                        }
+                    }
+                    Text(
+                        text =
+                            "LrcLib is timed to the song. Musixmatch falls back to plain text when it " +
+                                "has no timings, and is the better match for some releases.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 SettingsSection("Lists") {
@@ -157,6 +197,29 @@ fun SettingsDialog(
                         Switch(
                             checked = settings.compactRows,
                             onCheckedChange = { onSettingsChange(settings.copy(compactRows = it)) },
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Swap swipe actions", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text =
+                                    if (settings.swipeActionsReversed) {
+                                        "Swipe right plays next, swipe left adds to queue"
+                                    } else {
+                                        "Swipe right adds to queue, swipe left plays next"
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.swipeActionsReversed,
+                            onCheckedChange = { onSettingsChange(settings.copy(swipeActionsReversed = it)) },
                         )
                     }
                 }

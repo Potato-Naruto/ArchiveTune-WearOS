@@ -14,7 +14,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamicColorScheme
@@ -38,6 +40,45 @@ data class ThemePreset(
     val seed: Color,
 )
 
+/**
+ * The Cinnamoroll palette's seed, and the switch for the theme's sticker layer: the decorations
+ * are keyed on this exact colour, so they cannot appear under another preset.
+ */
+val CinnamorollSeed = Color(0xFF8ED2F0)
+
+/**
+ * The seed the current composition's scheme was built from.
+ *
+ * The decorative layer needs the palette's identity, and threading the seed through every
+ * composable between the window and that layer is a parameter someone will forget to pass.
+ */
+val LocalThemeSeed = staticCompositionLocalOf { DefaultThemeColor }
+
+/**
+ * How much of the Cinnamoroll decoration to draw.
+ *
+ * A preference rather than a theme constant: the stickers are pastel background art, and someone
+ * who picked the palette for its colours alone may not want clouds on the list.
+ */
+enum class StickerDensity(
+    val label: String,
+) {
+    Off("Off"),
+    Subtle("Subtle"),
+    Full("Full"),
+    ;
+
+    val storageKey: String get() = name.lowercase()
+
+    companion object {
+        fun fromStorage(raw: String): StickerDensity =
+            entries.firstOrNull { it.storageKey == raw.trim().lowercase() } ?: Subtle
+    }
+}
+
+/** The density the current window was composed with; defaults to the look before the setting. */
+val LocalStickerDensity = staticCompositionLocalOf { StickerDensity.Subtle }
+
 val themePresets: List<ThemePreset> =
     listOf(
         ThemePreset("ArchiveTune", DefaultThemeColor),
@@ -46,6 +87,9 @@ val themePresets: List<ThemePreset> =
         ThemePreset("Amber", Color(0xFFD98E2B)),
         ThemePreset("Violet", Color(0xFF8E5AD9)),
         ThemePreset("Rose", Color(0xFFD95A8E)),
+        // Cinnamoroll: the soft sky blue of the Sanrio character, pale enough that the generated
+        // scheme lands on pastel surfaces in light mode rather than a saturated blue.
+        ThemePreset("Cinnamoroll", CinnamorollSeed),
     )
 
 /** How the appearance screen resolves the system setting. */
@@ -116,6 +160,7 @@ private fun buildColorScheme(
 fun ArchiveTuneTheme(
     mode: ThemeMode = ThemeMode.System,
     seed: Color = DefaultThemeColor,
+    stickers: StickerDensity = StickerDensity.Subtle,
     content: @Composable () -> Unit,
 ) {
     val dark =
@@ -125,7 +170,12 @@ fun ArchiveTuneTheme(
             ThemeMode.Dark -> true
         }
     val colorScheme = remember(dark, seed) { archiveTuneColorScheme(isDark = dark, seed = seed) }
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    CompositionLocalProvider(
+        LocalThemeSeed provides seed,
+        LocalStickerDensity provides stickers,
+    ) {
+        MaterialTheme(colorScheme = colorScheme, content = content)
+    }
 }
 
 /**
@@ -139,11 +189,13 @@ fun ArchiveTuneTheme(
 fun ArchiveTuneTheme(
     darkTheme: Boolean,
     seed: Color = DefaultThemeColor,
+    stickers: StickerDensity = StickerDensity.Subtle,
     content: @Composable () -> Unit,
 ) {
     ArchiveTuneTheme(
         mode = if (darkTheme) ThemeMode.Dark else ThemeMode.Light,
         seed = seed,
+        stickers = stickers,
         content = content,
     )
 }

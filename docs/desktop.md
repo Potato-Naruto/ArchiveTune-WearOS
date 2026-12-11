@@ -85,10 +85,19 @@ silence or a 403 mid-track.
 |---|---|
 | Browsing beyond search (home, library, album, artist, playlist) | Search works, but there is no home feed or library, and an album/artist row in the results opens nothing. |
 | Devices-sync peer on real hardware | The desktop advertises, accepts and hands off (`DesktopDeviceSync`), but no transfer has been run between a real phone and a real PC yet. |
-
-**Packaging**: MSI installers can be built via `:desktop:createDistributable`; they contain libvlc and play without requiring a separate VLC installation. See `release.yml` for CI integration, though WiX Toolset 3.14 must be installed locally to produce an installer.
 | Player surface (milestone 5) | No full-screen now-playing view, lyrics or mini-player; the mirrored UI is partial. |
 | YouTube login | Anonymous playback only. Nothing is signed in, so an age-restricted or private video fails with the message the resolver produces. |
+
+**Packaging**: `:desktop:packageMsi` writes
+`desktop/build/compose/binaries/main/msi/ArchiveTune-<version>.msi`. It carries the app image,
+which includes libvlc, so no separate VLC install is needed. The version comes from
+`baseVersionName` in `app/build.gradle.kts`, or from `VERSION_NAME_OVERRIDE` when a CI build
+stamps one, and the fixed `upgradeUuid` makes a newer MSI replace the installed copy in place
+instead of sitting beside it. WiX Toolset 3.14 must be installed locally.
+`.github/workflows/desktop.yml` builds only `:desktop:createDistributable` — the app image, not
+the installer - so the MSI is packaged and attached to a release by hand.
+`:desktop:verifyMsiInstall` re-installs the packaged MSI into a scratch directory and fails when
+its jar is not the build just compiled.
 
 ## Verification status
 
@@ -105,7 +114,7 @@ Milestone 1 is not "done" because it compiles. This is what was actually run, an
 | Minimise leaves the taskbar | Win32: `IsWindowVisible` was `True` before `SW_MINIMIZE`, `False` after. A merely-minimised window keeps `WS_VISIBLE`, so this can only pass because the listener hid it |
 | Missing VLC is explained | 5 tests, including that a throwing discovery never leaks its exception text to the user |
 | Tray icon is visible | Rendered and pixel-checked at 32px and 16px (opacity and ≥2 colours, so a flat blob fails) |
-| Packaging | `createDistributable` builds an MSI that bundles libvlc; the image size was ~185 MB, with version matching the phone build
+| Packaging | `:desktop:packageMsi` builds an MSI that bundles libvlc; the installer is ~189 MB and its product version follows `baseVersionName` (16.3.1 at this writing) |
 | A real video id resolves to a playable URL | `LiveResolutionTest`, network-gated: real InnerTube call, real `googlevideo` URL |
 | A real video id actually plays | `LivePlaybackTest`, network-gated: real libvlc, position advances, ~8.5 s cold start |
 | A token-gated client cannot poison format choice | `AudioFormatPickerTest`: a list where every url is null yields null, so the resolver tries the next client instead of failing on the first |
@@ -117,7 +126,7 @@ Milestone 1 is not "done" because it compiles. This is what was actually run, an
 | Cover art really decodes and paints | `TrackArtworkTest`: a loopback HTTP server serves a magenta PNG through the same OkHttp fetcher `Main` registers, and the centre pixel is sampled on each render until it turns magenta. A `file:` probe failed first — Coil's JVM core has no file fetcher — which is why the test uses HTTP, the real path |
 | The volume slider cannot spring back | `VlcPlayerControlTest` against real libvlc: a level that is set is the level read back, and out-of-range input clamps. This session has no audio output, so the engine-reported value is not usable — the test pins the contract the slider depends on |
 | The queue tab lays out at 900×600 | `DesktopAppRenderTest` renders 12 queued rows with the current-track marker; image inspected |
-| Packaging and bundled VLC | An MSI was built via `:desktop:createDistributable` using the installed VLC; it produced ~185 MB with FileVersion 15.0.0, icon embedded, and upgrade key set for in-place updates
+| Packaging and bundled VLC | Built via `:desktop:packageMsi`; a 16.3.1 MSI installed over 16.3.0 with no uninstall step, leaving one registry entry — icon embedded, `upgradeUuid` unchanged |
 
 The network tests are skipped, not failed, without the flag — a missing network is an environment
 fact. To run them:

@@ -46,7 +46,13 @@ data class PlayerState(
     // The watch's own clock: the two devices' wall clocks are not guaranteed to agree.
     val receivedAtMs: Long = 0,
 ) {
-    fun positionAt(nowMs: Long): Long = if (playing) positionMs + (nowMs - receivedAtMs) else positionMs
+    fun positionAt(nowMs: Long): Long {
+        if (!playing) return positionMs
+        val position = positionMs + (nowMs - receivedAtMs).coerceAtLeast(0L)
+        // Nothing tells the watch that playback stopped without a state push, so the extrapolated
+        // position must not run past the end of the track.
+        return if (durationMs > 0) position.coerceAtMost(durationMs) else position
+    }
 }
 
 data class MediaEntry(
@@ -162,6 +168,9 @@ class RemoteViewModel(
             syncedThisLaunch = true
             syncPlaylists()
         }
+        // Announce this app so the phone pushes state, queue and cover at once instead of waiting
+        // for the next heartbeat; an older phone build ignores the unknown path.
+        send(WearProtocol.PATH_HELLO)
         heartbeat?.cancel()
         heartbeat =
             viewModelScope.launch {
@@ -293,6 +302,27 @@ class RemoteViewModel(
                 delay(SYNC_TIMEOUT_MS)
                 if (_sync.value == SyncState.Syncing) _sync.value = SyncState.Failed
             }
+    }
+
+    /**
+     * Flushes the pairing and every list cached against it, on both sides, then announces this
+     * app again so the phone starts pushing state from scratch.
+     */
+    fun flush() {
+        viewModelScope.launch {
+            client.send(WearProtocol.PATH_FLUSH)
+            // Ordered behind the flush, so the phone greets from a clean slate.
+            client.send(WearProtocol.PATH_HELLO)
+        }
+        _browse.value = emptyMap()
+        _search.value = emptyMap()
+        _queue.value = QueueState()
+        _queueArt.value = emptyMap()
+        requestedQueueArt.clear()
+        _art.value = null
+        _sync.value = SyncState.Idle
+        syncedThisLaunch = false
+        _player.value = PlayerState()
     }
 
     fun setTheme(theme: WearTheme) {

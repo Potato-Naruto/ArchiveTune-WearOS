@@ -78,4 +78,7 @@
     <string name="allow_installs">Allow installs, then retry</string>
     <string name="update_ready">Update ready</string>
     <string name="update_tap_to_install">Tap to install</string>
+    <string name="connection">Connection</string>
+    <string name="reset_connection">Reset connection</string>
+    <string name="reset_connection_hint">Clears cached state on both devices</string>
 </resources>

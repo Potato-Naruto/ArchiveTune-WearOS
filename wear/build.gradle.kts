@@ -20,6 +20,22 @@ val hasReleaseSigningConfig =
         releaseKeyAlias != null &&
         releaseKeyPassword != null
 
+// The watch must report the version of the phone it is paired with, so it reads the one
+// literal from :app rather than keeping a second copy that goes stale. CI overrides both.
+val appVersionName: String =
+    run {
+        val override = System.getenv("VERSION_NAME_OVERRIDE")?.trim()
+        if (!override.isNullOrEmpty()) {
+            override
+        } else {
+            Regex("baseVersionName\\s*=\\s*\"([^\"]+)\"")
+                .find(rootProject.file("app/build.gradle.kts").readText())
+                ?.groupValues
+                ?.get(1)
+                ?: "0.0.0"
+        }
+    }
+
 android {
     namespace = "moe.rukamori.archivetune.wear"
     compileSdk = 37
@@ -29,8 +45,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = System.getenv("VERSION_CODE_OVERRIDE")?.trim()?.toIntOrNull() ?: 1500
-        versionName =
-            System.getenv("VERSION_NAME_OVERRIDE")?.trim()?.takeIf { it.isNotEmpty() } ?: "15.0.0"
+        versionName = appVersionName
     }
 
     signingConfigs {

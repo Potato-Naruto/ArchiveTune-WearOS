@@ -34,6 +34,13 @@ class ControlPlaybackSink(
         control.playQueue(tracks = queue, index = index, positionMs = positionMs, title = null)
     }
 
+    override suspend fun insert(
+        tracks: List<TrackRef>,
+        index: Int,
+    ) {
+        control.insertIntoQueue(tracks, index)
+    }
+
     override suspend fun pause() {
         control.pause()
     }

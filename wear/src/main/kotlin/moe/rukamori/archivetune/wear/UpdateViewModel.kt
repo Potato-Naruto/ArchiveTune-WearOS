@@ -79,9 +79,16 @@ class UpdateViewModel(
                             WearUpdater.download(app, release) { percent ->
                                 _state.value = UpdateState.Downloading(percent)
                             }
-                        WearUpdater.install(app, apk)
+                        if (WearUpdater.wouldDowngrade(app, apk)) {
+                            // The release asset can trail the build already installed (it is
+                            // attached by a manual dispatch); installing it would be rejected.
+                            apk.delete()
+                            UpdateState.UpToDate
+                        } else {
+                            WearUpdater.install(app, apk)
+                            UpdateState.Available(release)
+                        }
                     }
-                    UpdateState.Available(release)
                 }.getOrDefault(UpdateState.Failed)
         }
     }

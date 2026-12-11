@@ -88,6 +88,25 @@ class PlayerConnectionControl(
         }
     }
 
+    /**
+     * Splices rows into the queue without re-opening the song that is playing.
+     *
+     * Media3 keeps the current item playing and moves its index when items are added ahead of it,
+     * which is what lets a remote "play next" land in order instead of restarting the track.
+     */
+    override fun insertIntoQueue(
+        tracks: List<TrackRef>,
+        index: Int,
+    ) {
+        if (tracks.isEmpty()) return
+        onMain {
+            val player = connectionProvider()?.player ?: return@onMain
+            val size = player.mediaItemCount
+            if (size == 0) return@onMain
+            player.addMediaItems(index.coerceIn(0, size), tracks.map { it.toMediaItem() })
+        }
+    }
+
     override fun currentState(): DeviceState? =
         onMain {
             val player = connectionProvider()?.player
