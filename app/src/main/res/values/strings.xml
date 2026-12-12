@@ -652,7 +652,7 @@
     <string name="enable_youlyplus_lyrics">Enable YouLyPlus lyrics</string>
     <string name="enable_unison_lyrics">Enable Unison lyrics</string>
     <string name="prioritize_word_synced_lyrics">Prioritize Word Synced Lyrics</string>
-    <string name="prioritize_word_synced_lyrics_desc">Only accept word-synced lyrics, from BetterLyrics, YouLyPlus and Unison.</string>
+    <string name="prioritize_word_synced_lyrics_desc">Only accept word-synced lyrics, from BetterLyrics, BetterLyrics Portato, YouLyPlus and Unison.</string>
     <string name="enable_simpmusic_lyrics">Enable SimpMusic lyrics</string>
     <string name="enable_megalobiz_lyrics">Enable Megalobiz lyrics</string>
     <string name="enable_paxsenix_lyrics">Enable Paxsenix lyrics</string>
