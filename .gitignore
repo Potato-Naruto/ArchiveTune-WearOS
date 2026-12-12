@@ -133,3 +133,6 @@ core.*
 
 # graphify knowledge-graph state (regenerable, ~60MB)
 .graphify/
+
+# Google OAuth client secrets downloaded from the Cloud Console
+client_secret_*.apps.googleusercontent.com.json
