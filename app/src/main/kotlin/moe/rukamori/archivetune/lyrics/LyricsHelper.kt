@@ -209,13 +209,13 @@ class LyricsHelper
             }
 
             // When "Prioritize Word Synced Lyrics" is ON (and the caller isn't asking for the
-            // preferred provider only), first try to obtain word-synced lyrics from the three
-            // word-sync-capable providers (BetterLyrics, YouLyPlus, Unison).
+            // preferred provider only), first try to obtain word-synced lyrics from the four
+            // word-sync-capable providers (BetterLyrics, BetterLyrics Portato, YouLyPlus, Unison).
             if (prioritizeWordSynced) {
                 GlobalLog.append(
                     Log.DEBUG,
                     "LyricsHelper",
-                    "PrioritizeWordSynced=on: querying BetterLyrics/YouLyPlus/Unison for word-synced lyrics",
+                    "PrioritizeWordSynced=on: querying BetterLyrics/BetterLyrics Portato/YouLyPlus/Unison for word-synced lyrics",
                 )
                 val wordSyncedResult = tryFetchWordSyncedFromPriorityProviders(mediaMetadata)
                 if (wordSyncedResult != null && isMeaningfulLyrics(wordSyncedResult.lyrics)) {
@@ -249,21 +249,24 @@ class LyricsHelper
         }
 
         /**
-         * Queries the three word-sync-capable providers (BetterLyrics, YouLyPlus, Unison) IN
-         * PARALLEL and returns the first one whose response is actually word-synced (QRC/YRC/TTML
-         * with word-level timings).
+         * Queries the four word-sync-capable providers (BetterLyrics, BetterLyrics Portato,
+         * YouLyPlus, Unison) IN PARALLEL and returns the first one whose response is actually
+         * word-synced (QRC/YRC/TTML with word-level timings). Portato is included because its
+         * backend serves the same word-level TTML as the main BetterLyrics route.
          */
         private suspend fun tryFetchWordSyncedFromPriorityProviders(
             mediaMetadata: MediaMetadata,
         ): LyricsResult? {
             // Fixed canonical order. This is independent of the user's provider
-            // priority order so the behaviour is predictable when the toggle is ON.
+            // priority order so the behaviour is predictable when the toggle is ON,
+            // but a provider switched off in settings must still stay out of the sweep.
             val wordSyncCapable: List<LyricsProvider> =
                 listOf(
                     BetterLyricsProvider,
+                    BetterLyricsPortatoProvider,
                     YouLyPlusLyricsProvider,
                     UnisonLyricsProvider,
-                )
+                ).filter { it.isEnabled(context) }
 
             val artist = mediaMetadata.artists.joinToString { it.name }
             val results =
