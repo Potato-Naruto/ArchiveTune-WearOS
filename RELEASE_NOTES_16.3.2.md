@@ -52,7 +52,7 @@ plus a playback and casting stability pass.
 |---|---|
 | Phone | `ArchiveTune-phone-gms-universal-release.apk` (also `foss` in the workspace build) |
 | Android TV | `app-gms-tv-universal-release.apk` |
-| Windows | `ArchiveTune-16.3.2.msi` — built from this tag, attached separately |
+| Windows | `ArchiveTune-16.3.2.msi` — attached to this release |
 
 The phone updater takes `ArchiveTune-phone-gms-universal-release.apk` for this release. The APKs
 are signed with the rotating release key, so they install over 16.3.1 without uninstalling.
