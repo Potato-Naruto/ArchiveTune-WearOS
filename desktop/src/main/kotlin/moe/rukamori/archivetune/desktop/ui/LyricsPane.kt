@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -48,10 +49,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import moe.rukamori.archivetune.desktop.lyrics.LYRICS_OFFSET_STEP_MS
 import moe.rukamori.archivetune.desktop.lyrics.LyricsMatch
 import moe.rukamori.archivetune.desktop.lyrics.LyricsSearchState
 import moe.rukamori.archivetune.desktop.lyrics.LyricsUiState
 import moe.rukamori.archivetune.desktop.lyrics.currentLineIndex
+import moe.rukamori.archivetune.desktop.lyrics.shiftLyricsOffset
 
 /**
  * Rows are a fixed height so the auto-scroll can centre the current line without measuring. Tall
@@ -85,13 +88,16 @@ fun LyricsContent(
     onSearch: (String) -> Unit = {},
     onOpenMatch: (LyricsMatch) -> Unit = {},
     onCloseSearch: () -> Unit = {},
+    /** Milliseconds the provider's timing is shifted by; see [shiftLyricsOffset]. */
+    offsetMs: Long = 0L,
+    onOffsetChange: (Long) -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LyricsSearchBar(seed = searchSeed, onSearch = onSearch)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (val searching = searchState) {
-                LyricsSearchState.Idle -> LyricsBody(lyrics, positionMs, onRetry, onSeek)
+                LyricsSearchState.Idle -> LyricsBody(lyrics, positionMs, onRetry, onSeek, offsetMs, onOffsetChange)
                 is LyricsSearchState.Searching ->
                     CenteredPaneMessage {
                         CircularProgressIndicator()
@@ -213,6 +219,8 @@ private fun LyricsBody(
     positionMs: Long,
     onRetry: () -> Unit,
     onSeek: (Long) -> Unit,
+    offsetMs: Long,
+    onOffsetChange: (Long) -> Unit,
 ) {
     when (val state = lyrics) {
         LyricsUiState.Idle ->
@@ -247,7 +255,7 @@ private fun LyricsBody(
 
         is LyricsUiState.Loaded -> {
             val lines = state.lines
-            val current = currentLineIndex(lines, positionMs)
+            val current = currentLineIndex(lines, positionMs, offsetMs)
             val listState = rememberLazyListState()
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
@@ -278,6 +286,37 @@ private fun LyricsBody(
                                 color = MaterialTheme.colorScheme.error,
                             )
                     }
+                }
+                // Under the provider caption rather than in Settings: the drift is only audible
+                // while the song is playing, so the control belongs where the words are.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Lyrics offset",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    )
+                    // Muted, not primary: the sung line is the only thing in the pane painted in
+                    // the highlight colour, and a control in it reads as a second highlighted line.
+                    val offsetColors =
+                        ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(
+                        onClick = { onOffsetChange(shiftLyricsOffset(offsetMs, -LYRICS_OFFSET_STEP_MS)) },
+                        colors = offsetColors,
+                    ) { Text("−2s") }
+                    Text(
+                        text = offsetLabel(offsetMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (offsetMs == 0L) FontWeight.Normal else FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = { onOffsetChange(shiftLyricsOffset(offsetMs, LYRICS_OFFSET_STEP_MS)) },
+                        colors = offsetColors,
+                    ) { Text("+2s") }
                 }
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     val center = with(LocalDensity.current) { (maxHeight / 2).toPx() }
@@ -325,7 +364,12 @@ private fun LyricsBody(
                                         // Clickable before the padding, so the hit area includes the
                                         // gap between lines rather than a text-height strip.
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = line.atMs >= 0) { onSeek(line.atMs) }
+                                        .clickable(enabled = line.atMs >= 0) {
+                                            // The offset is part of the timing, so the seek lands
+                                            // where the line is drawn rather than where the
+                                            // provider put it.
+                                            onSeek((line.atMs + offsetMs).coerceAtLeast(0L))
+                                        }
                                         .heightIn(min = LINE_HEIGHT)
                                         .padding(horizontal = 48.dp, vertical = 6.dp),
                             )
@@ -348,6 +392,16 @@ private fun LyricsBody(
                 }
             }
         }
+    }
+}
+
+/** Signed seconds, so the direction of the shift is readable without the button labels. */
+private fun offsetLabel(offsetMs: Long): String {
+    val seconds = offsetMs / 1_000
+    return when {
+        seconds > 0 -> "+${seconds}s"
+        seconds < 0 -> "${seconds}s"
+        else -> "0s"
     }
 }
 

@@ -198,6 +198,9 @@ fun DesktopApp(
     onSearchLyrics: (String) -> Unit = {},
     onOpenLyricsMatch: (LyricsMatch) -> Unit = {},
     onCloseLyricsSearch: () -> Unit = {},
+    /** Shift applied to the provider's lyric timing, in milliseconds. */
+    lyricsOffsetMs: Long = 0L,
+    onLyricsOffsetChange: (Long) -> Unit = {},
     /** Collapses the whole window into the small popout player. */
     onMinimizePlayer: () -> Unit = {},
 ) {
@@ -282,6 +285,8 @@ fun DesktopApp(
                             onSearch = onSearchLyrics,
                             onOpenMatch = onOpenLyricsMatch,
                             onCloseSearch = onCloseLyricsSearch,
+                            offsetMs = lyricsOffsetMs,
+                            onOffsetChange = onLyricsOffsetChange,
                             // The same routing the transport uses, so a line clicked while the
                             // phone is playing seeks the phone.
                             onSeek = onSeek,

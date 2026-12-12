@@ -23,6 +23,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.unit.DpSize
@@ -57,6 +58,7 @@ import moe.rukamori.archivetune.desktop.lyrics.AiLyricsConfig
 import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsAi
 import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsProvider
 import moe.rukamori.archivetune.desktop.player.VlcPlayerControl
+import moe.rukamori.archivetune.desktop.player.WindowsMediaKeys
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
 import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
 import moe.rukamori.archivetune.desktop.sort.TrackSortKey
@@ -367,6 +369,14 @@ fun main(args: Array<String>) {
                 else -> control?.resume()
             }
         }
+        // The media key is registered once for the whole process, so the action it runs is read
+        // from a holder refreshed every composition: registering the lambda itself would bake in
+        // the playback state of the frame it was created in, and a press would then toggle the
+        // device that was playing back then.
+        val mediaKeyPlayPause = remember { mutableStateOf<() -> Unit>({}) }
+        SideEffect { mediaKeyPlayPause.value = toggleShownPlayback }
+        LaunchedEffect(Unit) { WindowsMediaKeys.start { mediaKeyPlayPause.value() } }
+
         val lyricsProvider = DesktopLyricsProvider.fromStorage(settings.lyricsProvider)
         val lyrics =
             remember {
@@ -615,6 +625,12 @@ fun main(args: Array<String>) {
                                     onSearchLyrics = lyrics::search,
                                     onOpenLyricsMatch = lyrics::openMatch,
                                     onCloseLyricsSearch = lyrics::closeSearch,
+                                    lyricsOffsetMs = settings.lyricsOffsetMs.toLong(),
+                                    onLyricsOffsetChange = { offsetMs ->
+                                        persistSettings(
+                                            accountController.settings.copy(lyricsOffsetMs = offsetMs.toInt()),
+                                        )
+                                    },
                                     onMinimizePlayer = {
                                         compactPlayer = true
                                         windowRef.value?.isVisible = false

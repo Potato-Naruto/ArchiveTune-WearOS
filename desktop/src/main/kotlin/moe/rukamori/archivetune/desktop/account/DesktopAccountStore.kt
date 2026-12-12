@@ -52,6 +52,9 @@ data class DesktopSettings(
     @SerialName("seed_color") val seedColor: Long = 0xFFED5564,
     @SerialName("compact_rows") val compactRows: Boolean = false,
     @SerialName("lyrics_provider") val lyricsProvider: String = "lrclib",
+    // Provider timings and the recording drift apart often enough to need a nudge; the step and
+    // limit live in LyricsPane so the pane's buttons and this stored value cannot disagree.
+    @SerialName("lyrics_offset_ms") val lyricsOffsetMs: Int = 0,
     @SerialName("romanize_lyrics") val romanizeLyrics: Boolean = false,
     // An OpenAI-compatible endpoint, so OpenRouter, a local server and a direct provider key all
     // live behind the same three fields. Blank endpoint means OpenRouter.

@@ -69,6 +69,37 @@ class DesktopLyricsTest {
     }
 
     @Test
+    fun `the offset moves the highlighted line both ways`() {
+        val lines = parseLyrics("[00:10.00]a\n[00:20.00]b")
+
+        // Held back by two seconds: the provider put the first line early.
+        assertEquals(-1, currentLineIndex(lines, 9_000, offsetMs = 2_000))
+        assertEquals(-1, currentLineIndex(lines, 11_999, offsetMs = 2_000))
+        assertEquals(0, currentLineIndex(lines, 12_000, offsetMs = 2_000))
+        assertEquals(1, currentLineIndex(lines, 22_000, offsetMs = 2_000))
+
+        // Pulled forward by two seconds: the provider put it late.
+        assertEquals(-1, currentLineIndex(lines, 7_999, offsetMs = -2_000))
+        assertEquals(0, currentLineIndex(lines, 8_000, offsetMs = -2_000))
+        assertEquals(1, currentLineIndex(lines, 18_000, offsetMs = -2_000))
+    }
+
+    @Test
+    fun `the offset steps by two seconds and stops at the limit`() {
+        assertEquals(2_000L, shiftLyricsOffset(0L))
+        assertEquals(0L, shiftLyricsOffset(2_000L, -LYRICS_OFFSET_STEP_MS))
+        assertEquals(-4_000L, shiftLyricsOffset(-2_000L, -LYRICS_OFFSET_STEP_MS))
+        assertEquals(
+            LYRICS_OFFSET_LIMIT_MS,
+            shiftLyricsOffset(LYRICS_OFFSET_LIMIT_MS, LYRICS_OFFSET_STEP_MS),
+        )
+        assertEquals(
+            -LYRICS_OFFSET_LIMIT_MS,
+            shiftLyricsOffset(-LYRICS_OFFSET_LIMIT_MS, -LYRICS_OFFSET_STEP_MS),
+        )
+    }
+
+    @Test
     fun `richsync TTML becomes timed lines`() {
         val ttml =
             """<?xml version="1.0" encoding="UTF-8"?>
@@ -268,6 +299,25 @@ class DesktopLyricsTest {
         assertTrue(
             loaded.lines.any { it.atMs >= 0 },
             "Musixmatch returned no timings: ${loaded.lines.take(3)}",
+        )
+    }
+
+    /** The free-text search against the live provider, which is the remix-title recovery path. */
+    @Test
+    fun `the live search finds a song by free text`() {
+        assumeTrue(
+            "set -DARCHIVETUNE_NETWORK_TESTS=1 to run network tests",
+            System.getProperty("ARCHIVETUNE_NETWORK_TESTS") == "1",
+        )
+        val matches =
+            runBlocking {
+                withTimeout(40_000) { searchAcrossProviders("Get Lucky", "Daft Punk") }
+            }
+
+        assertTrue(matches.isNotEmpty(), "no provider answered the free-text search")
+        assertTrue(
+            matches.all { it.lines.isNotEmpty() },
+            "a match without lines would show an empty pane: ${matches.map { it.title }}",
         )
     }
 

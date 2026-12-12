@@ -50,6 +50,28 @@ enum class DesktopLyricsProvider(
 internal fun providerOrder(selected: DesktopLyricsProvider): List<DesktopLyricsProvider> =
     listOf(selected) + DesktopLyricsProvider.entries.filter { it != selected }
 
+/** How far one press of the offset buttons moves the lyrics. */
+internal const val LYRICS_OFFSET_STEP_MS = 2_000L
+
+/**
+ * Half the range the offset can reach.
+ *
+ * Ten steps each way is well past any real drift (a provider timing that is off by more than ten
+ * seconds is mistimed, not shifted) while still being reachable by pressing a button a few times.
+ */
+internal const val LYRICS_OFFSET_LIMIT_MS = 20_000L
+
+/**
+ * Moves the lyric timing by [stepMs], clamped to the range a person can undo by hand.
+ *
+ * Positive means the words are held back — the provider put a line early, so the highlight waits
+ * longer to arrive. Negative pulls them forward.
+ */
+internal fun shiftLyricsOffset(
+    currentMs: Long,
+    stepMs: Long = LYRICS_OFFSET_STEP_MS,
+): Long = (currentMs + stepMs).coerceIn(-LYRICS_OFFSET_LIMIT_MS, LYRICS_OFFSET_LIMIT_MS)
+
 /** One line of lyrics, or [atMs] = -1 when the provider only had the plain text. */
 data class LyricLine(
     val atMs: Long,
@@ -486,15 +508,21 @@ private fun ttmlTimeToMillis(raw: String): Long? {
     }
 }
 
-/** The line being sung at [positionMs], or -1 when the lyrics carry no timing. */
+/**
+ * The line being sung at [positionMs], or -1 when the lyrics carry no timing.
+ *
+ * [offsetMs] is applied to the provider's timestamps rather than to the playback position, so
+ * seeking by clicking a line lands where that line is highlighted.
+ */
 internal fun currentLineIndex(
     lines: List<LyricLine>,
     positionMs: Long,
+    offsetMs: Long = 0L,
 ): Int {
     if (lines.isEmpty() || lines.first().atMs < 0) return -1
     var index = -1
     for (i in lines.indices) {
-        if (lines[i].atMs <= positionMs) index = i else break
+        if (lines[i].atMs + offsetMs <= positionMs) index = i else break
     }
     return index
 }

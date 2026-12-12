@@ -47,12 +47,13 @@ import kotlin.math.abs
  * and draws at the sizes that matter, and leaves a PNG a human can look at.
  */
 /**
- * Height of the search bar and provider caption above the lyric list at density 1.
+ * Height of the search bar, provider caption and offset row above the lyric list at density 1.
  *
  * The list itself is what the sung line is centred in, so the tests that measure its position have
- * to allow for the header the pane gained with lyrics search.
+ * to allow for the header the pane gained with lyrics search and with the offset control (a 32 px
+ * row under the caption).
  */
-private const val SEARCH_HEADER_PX = 101
+private const val SEARCH_HEADER_PX = 133
 
 class DesktopAppRenderTest {
     @OptIn(ExperimentalComposeUiApi::class)

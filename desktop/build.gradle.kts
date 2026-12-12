@@ -83,6 +83,9 @@ dependencies {
     // vlcj pulls vlcj-natives transitively (4.12.1 -> natives 4.12.0); declaring natives
     // separately would pin a version that does not exist for every vlcj release.
     implementation(libs.vlcj)
+    // The keyboard's media keys are a global registration in user32.dll; JNA is how the desktop
+    // reaches it. Same major as the copy vlcj-natives already brings, so nothing is duplicated.
+    implementation(libs.jna)
     // JmDNS for mDNS service discovery on Windows, where there is no NsdManager.
     implementation(libs.jmdns)
     testImplementation(kotlin("test"))
