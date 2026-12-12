@@ -52,7 +52,7 @@ if (localPropertiesFile.exists()) {
 // A pre-release build is named after its release tag instead — "C<yyyyMMddHHmm>" for Canary,
 // "N<yyyyMMddHHmm>" for Nightly, the way rukamori names his nightlies "N<yyyyMMdd>" — so the tag,
 // the release title and the version the app reports are all one string.
-val baseVersionName = "16.3.1"
+val baseVersionName = "16.3.2"
 val baseVersionCode = 1500
 
 val discordApplicationId =
