@@ -641,6 +641,12 @@ class MusicService :
     // re-prepare so the resolver picks a fresh (possibly different-client) stream URL.
     private var initialBufferRecoveryJob: Job? = null
     private var initialBufferRecoveryAttemptedMediaId: String? = null
+    /**
+     * Position when the stall watchdog was armed. Firing on "still buffering" alone re-prepares a
+     * player that is merely rebuffering, which is an audible restart; comparing against this makes
+     * it fire only when playback has actually stopped advancing.
+     */
+    private var initialBufferRecoveryStallPositionMs: Long = 0L
 
     // Codec-state recovery counter, SEPARATE from PlaybackStreamRecoveryTracker.
     @Volatile
@@ -4529,12 +4535,15 @@ class MusicService :
         }
         if (initialBufferRecoveryJob?.isActive == true) return
 
+        initialBufferRecoveryStallPositionMs = player.currentPosition
+
         initialBufferRecoveryJob =
             scope.launch {
                 delay(INITIAL_BUFFER_STALL_DELAY_MS)
                 if (player.playbackState != Player.STATE_BUFFERING ||
                     !player.playWhenReady ||
                     player.currentPosition >= INITIAL_BUFFER_STALL_POSITION_MS ||
+                    player.currentPosition > initialBufferRecoveryStallPositionMs + BUFFER_STALL_PROGRESS_TOLERANCE_MS ||
                     player.currentMediaItem?.mediaId != mediaId
                 ) {
                     return@launch
@@ -5091,6 +5100,7 @@ class MusicService :
         remotePlaybackTrackingUrlCache.clear()
         contentLengthCache.clear()
         directStreamCache.clear()
+        losslessMissCache.clear()
         audioNormalizationFactorCache.clear()
         resolvedSourcesByMediaId.clear()
         if (clearPersistentState) {
@@ -6246,6 +6256,16 @@ class MusicService :
      * the user skips to it — turning a ~1-3 second Qobuz/Tidal resolution into a cache hit.
      */
     private val directStreamCache = ConcurrentHashMap<String, CachedDirectStream>()
+
+    /**
+     * Media ids the automatic lossless chain recently found nothing for, mapped to the time that
+     * verdict expires. The chain runs on ExoPlayer's loading thread on every DataSource open, and
+     * with a live Tidal/Qobuz instance that is a provider search the audio buffer has to absorb;
+     * one attempt per track is enough. An explicit pick or a per-song override bypasses it, and
+     * every path that drops a resolved stream also drops the verdict, so enabling a source
+     * re-queries immediately instead of waiting out the TTL.
+     */
+    private val losslessMissCache = ConcurrentHashMap<String, Long>()
     private var nextMediaItemPrefetchJob: kotlinx.coroutines.Job? = null
 
     /**
@@ -7108,6 +7128,7 @@ class MusicService :
             val shouldResume = player.playWhenReady
             playbackUrlCache.remove(currentMediaId)
             directStreamCache.remove(currentMediaId)
+            losslessMissCache.remove(currentMediaId)
             contentLengthCache.remove(currentMediaId)
             YTPlayerUtils.invalidateCachedStreamUrls(currentMediaId)
             Timber.tag("MusicService").w(
@@ -7564,6 +7585,7 @@ class MusicService :
             // path in resolveMultiSourceDataSpec would short-circuit to the previously cached
             // (YouTube) stream and never re-try Qobuz/Tidal.
             directStreamCache.remove(mediaId)
+            losslessMissCache.remove(mediaId)
             // Re-resolve by calling the same slow-path logic the player uses. We pass a dummy
             // DataSpec because resolveMultiSourceDataSpec only uses it as a buildUpon base —
             // the URI and key are overwritten inside. The returned DataSpec is discarded; we
@@ -7690,6 +7712,7 @@ class MusicService :
             // Evict the resolved DirectStream so the slow path re-resolves through the new
             // override instead of serving the previous source's URL.
             directStreamCache.remove(mediaId)
+            losslessMissCache.remove(mediaId)
             // Evict the bare-keyed content length so [resolveCachedDataSpec] can't conclude the
             // request is fully cached based on the previous source's byte size.
             contentLengthCache.remove(mediaId)
@@ -7934,6 +7957,16 @@ class MusicService :
             return null
         }
 
+        // A remembered miss keeps the chain from re-searching every provider on each DataSource
+        // open. An explicit pick or override is the user's instruction and must still be answered.
+        if (!isDirectPick && override == null) {
+            val missedUntilMs = losslessMissCache[mediaId]
+            if (missedUntilMs != null && missedUntilMs > now) {
+                Timber.tag("MusicService").d("Multi-source skip: %s had no lossless match moments ago", mediaId)
+                return null
+            }
+        }
+
         // Low Data Mode normally bypasses lossless sources, but it must not discard an exact
         // Qobuz track the user explicitly selected in the Play from popup. That choice carries
         // a concrete Qobuz track id and must not silently turn into a YouTube Opus stream on a
@@ -8072,6 +8105,7 @@ class MusicService :
         // fall back to YouTube (no user-facing notice — the track just plays from YouTube). Kept as a
         // debug log only.
         Timber.tag("MusicService").w("No lossless source cleared the metadata match gate for \"%s\"; falling back to YouTube", query.title)
+        losslessMissCache[mediaId] = now + LOSSLESS_MISS_TTL_MS
         tidalActiveMediaIds.remove(mediaId)
         return null
     }
@@ -10785,5 +10819,14 @@ class MusicService :
          * a cached stream is considered stale and re-resolved from the source.
          */
         private const val DIRECT_STREAM_CACHE_TTL_MS = 5L * 60L * 1000L
+
+        /**
+         * Matches the DirectStream TTL: a hit would be stale by then anyway, so a remembered miss
+         * never outlives the positive cache entry it stands in for.
+         */
+        private const val LOSSLESS_MISS_TTL_MS = 5L * 60L * 1000L
+
+        /** Playback that advanced this far is rebuffering, not stalled, so the watchdog stands down. */
+        private const val BUFFER_STALL_PROGRESS_TOLERANCE_MS = 1_000L
     }
 }
