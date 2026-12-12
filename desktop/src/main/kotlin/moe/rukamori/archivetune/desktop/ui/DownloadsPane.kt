@@ -85,8 +85,9 @@ fun DownloadsContent(
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 6.dp, end = 16.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 6.dp, end = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = "Saving to $folder",
@@ -160,7 +161,11 @@ private fun DownloadRow(entry: DownloadEntry) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = listOfNotNull(entry.track.artist.ifBlank { null }, statusLine(entry)).joinToString(" · "),
+                text =
+                    listOfNotNull(
+                        entry.track.artist.takeIf { it.isNotBlank() },
+                        statusLine(entry).takeIf { it.isNotBlank() },
+                    ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color =
                     when (entry.phase) {
@@ -173,14 +178,15 @@ private fun DownloadRow(entry: DownloadEntry) {
             if (entry.phase == DownloadPhase.Downloading) {
                 Spacer(Modifier.height(6.dp))
                 // Determinate only with a length the server actually stated; otherwise the bar
-                // moves without claiming a position it does not know.
+                // moves without claiming a position it does not know. Capped as well, because a bar
+                // spanning a maximised window reads as a property of the pane, not of the row.
                 if (entry.progress >= 0f) {
                     LinearProgressIndicator(
                         progress = { entry.progress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
                     )
                 } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth())
                 }
             }
         }
@@ -193,7 +199,12 @@ private fun DownloadRow(entry: DownloadEntry) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
 
             DownloadPhase.Done -> Text("Saved", style = MaterialTheme.typography.labelMedium)
-            DownloadPhase.Failed -> Text("Failed", style = MaterialTheme.typography.labelMedium)
+            DownloadPhase.Failed ->
+                Text(
+                    text = "Failed",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
         }
     }
 }
@@ -208,7 +219,9 @@ private fun statusLine(entry: DownloadEntry): String =
             if (entry.progress >= 0f) "Downloading ${(entry.progress * 100).toInt()}%" else "Downloading…"
 
         DownloadPhase.Tagging -> "Writing tags…"
-        DownloadPhase.Done -> entry.message ?: entry.file?.name ?: "Saved"
+        // The status column already says Saved; repeating it here doubled the word on every
+        // finished row. The file name is the useful thing to show instead.
+        DownloadPhase.Done -> entry.message ?: entry.file?.name ?: ""
         DownloadPhase.Failed -> entry.message ?: "The download failed."
     }
 

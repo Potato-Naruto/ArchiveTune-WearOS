@@ -96,6 +96,47 @@ class DesktopAppRenderTest {
 
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
+    fun `renders the downloads pane with nothing downloaded`() {
+        val png = renderToFile(900, 600, playing = false, name = "downloads-empty", tab = DesktopTab.Downloads)
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders the downloads pane at the default window size`() {
+        val entries =
+            listOf(
+                DownloadEntry(
+                    track = TrackRef(id = "video-done", title = "A Saved Song", artist = "An Artist", durationMs = 200_000L),
+                    phase = DownloadPhase.Done,
+                    progress = 1f,
+                    message = "A Saved Song.m4a",
+                ),
+                DownloadEntry(
+                    track =
+                        TrackRef(
+                            id = "video-long",
+                            title = "A Song Title That Runs Long Enough To Want An Ellipsis",
+                            artist = "An Artist With A Fairly Long Name",
+                            durationMs = 200_000L,
+                        ),
+                    phase = DownloadPhase.Failed,
+                    progress = -1f,
+                    message = "The stream ended before the file was complete.",
+                ),
+                DownloadEntry(
+                    track = TrackRef(id = "video-running", title = "A Song In Flight", artist = "An Artist", durationMs = 200_000L),
+                    phase = DownloadPhase.Downloading,
+                    progress = 0.42f,
+                ),
+            )
+        val png =
+            renderToFile(WIDTH, HEIGHT, playing = true, name = "downloads-wide", tab = DesktopTab.Downloads, downloads = entries)
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
     fun `renders a very wide, short window without throwing`() {
         // Review Focus 3: an extreme aspect ratio must not crash the layout.
         val png = renderToFile(1_600, 620, playing = true, name = "wide")
