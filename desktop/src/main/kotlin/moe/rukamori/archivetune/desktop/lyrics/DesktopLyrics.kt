@@ -50,14 +50,20 @@ enum class DesktopLyricsProvider(
 internal fun providerOrder(selected: DesktopLyricsProvider): List<DesktopLyricsProvider> =
     listOf(selected) + DesktopLyricsProvider.entries.filter { it != selected }
 
-/** How far one press of the offset buttons moves the lyrics. */
-internal const val LYRICS_OFFSET_STEP_MS = 2_000L
+/**
+ * How far one press of the offset buttons moves the lyrics.
+ *
+ * Fine enough to see a line land: two seconds per press overshot the drift it was meant to correct,
+ * so nudging was impossible and every correction had to be undone with the opposite button.
+ */
+internal const val LYRICS_OFFSET_STEP_MS = 50L
 
 /**
  * Half the range the offset can reach.
  *
- * Ten steps each way is well past any real drift (a provider timing that is off by more than ten
- * seconds is mistimed, not shifted) while still being reachable by pressing a button a few times.
+ * Twenty seconds is well past any real drift (a provider timing that is off by more than that is
+ * mistimed, not shifted); the limit only exists so a stuck button cannot walk the words out of the
+ * song entirely, not as a target a person is expected to reach.
  */
 internal const val LYRICS_OFFSET_LIMIT_MS = 20_000L
 

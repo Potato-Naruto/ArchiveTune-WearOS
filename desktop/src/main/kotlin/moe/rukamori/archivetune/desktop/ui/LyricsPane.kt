@@ -306,7 +306,7 @@ private fun LyricsBody(
                     TextButton(
                         onClick = { onOffsetChange(shiftLyricsOffset(offsetMs, -LYRICS_OFFSET_STEP_MS)) },
                         colors = offsetColors,
-                    ) { Text("−2s") }
+                    ) { Text("−50ms") }
                     Text(
                         text = offsetLabel(offsetMs),
                         style = MaterialTheme.typography.labelMedium,
@@ -316,7 +316,7 @@ private fun LyricsBody(
                     TextButton(
                         onClick = { onOffsetChange(shiftLyricsOffset(offsetMs, LYRICS_OFFSET_STEP_MS)) },
                         colors = offsetColors,
-                    ) { Text("+2s") }
+                    ) { Text("+50ms") }
                 }
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     val center = with(LocalDensity.current) { (maxHeight / 2).toPx() }
@@ -395,15 +395,18 @@ private fun LyricsBody(
     }
 }
 
-/** Signed seconds, so the direction of the shift is readable without the button labels. */
-private fun offsetLabel(offsetMs: Long): String {
-    val seconds = offsetMs / 1_000
-    return when {
-        seconds > 0 -> "+${seconds}s"
-        seconds < 0 -> "${seconds}s"
-        else -> "0s"
+/**
+ * Signed milliseconds, so the direction of the shift is readable without the button labels.
+ *
+ * Not in seconds: at 50 ms a press, whole seconds would read "0s" for the first twenty presses and
+ * the label would look like the control is doing nothing.
+ */
+private fun offsetLabel(offsetMs: Long): String =
+    when {
+        offsetMs > 0 -> "+${offsetMs}ms"
+        offsetMs < 0 -> "${offsetMs}ms"
+        else -> "0ms"
     }
-}
 
 @Composable
 private fun CenteredPaneMessage(content: @Composable () -> Unit) {

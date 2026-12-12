@@ -85,10 +85,11 @@ class DesktopLyricsTest {
     }
 
     @Test
-    fun `the offset steps by two seconds and stops at the limit`() {
-        assertEquals(2_000L, shiftLyricsOffset(0L))
-        assertEquals(0L, shiftLyricsOffset(2_000L, -LYRICS_OFFSET_STEP_MS))
-        assertEquals(-4_000L, shiftLyricsOffset(-2_000L, -LYRICS_OFFSET_STEP_MS))
+    fun `the offset steps by fifty milliseconds and stops at the limit`() {
+        assertEquals(50L, shiftLyricsOffset(0L))
+        assertEquals(0L, shiftLyricsOffset(50L, -LYRICS_OFFSET_STEP_MS))
+        assertEquals(250L, shiftLyricsOffset(200L, LYRICS_OFFSET_STEP_MS))
+        assertEquals(-100L, shiftLyricsOffset(-50L, -LYRICS_OFFSET_STEP_MS))
         assertEquals(
             LYRICS_OFFSET_LIMIT_MS,
             shiftLyricsOffset(LYRICS_OFFSET_LIMIT_MS, LYRICS_OFFSET_STEP_MS),

@@ -88,6 +88,12 @@ dependencies {
     implementation(libs.jna)
     // JmDNS for mDNS service discovery on Windows, where there is no NsdManager.
     implementation(libs.jmdns)
+    // The downloader writes title/artist/album tags and cover art into the saved file. Same tagger
+    // and version the phone's export path uses, so a file downloaded here reads the same there.
+    implementation("com.github.RouHim:jaudiotagger:1.4.31")
+    // jaudiotagger logs through slf4j and bundles no binding; without one it prints a startup
+    // warning and drops every log line the tagger would have produced.
+    implementation("org.slf4j:slf4j-jdk14:2.0.17")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

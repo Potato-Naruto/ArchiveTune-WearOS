@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.Density
 import moe.rukamori.archivetune.desktop.account.PlaylistDetailState
 import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
+import moe.rukamori.archivetune.desktop.download.DownloadEntry
+import moe.rukamori.archivetune.desktop.download.DownloadPhase
 import moe.rukamori.archivetune.desktop.lyrics.LyricLine
 import moe.rukamori.archivetune.desktop.lyrics.LyricsUiState
 import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
@@ -68,6 +70,27 @@ class DesktopAppRenderTest {
     @Test
     fun `renders at the minimum window size without throwing`() {
         val png = renderToFile(900, 600, playing = false, name = "minimum")
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun `renders the downloads pane with a saved and a running download`() {
+        val entries =
+            listOf(
+                DownloadEntry(
+                    track = TrackRef(id = "video-done", title = "A Saved Song", artist = "An Artist", durationMs = 200_000L),
+                    phase = DownloadPhase.Done,
+                    progress = 1f,
+                ),
+                DownloadEntry(
+                    track = TrackRef(id = "video-running", title = "A Song In Flight", artist = "An Artist", durationMs = 200_000L),
+                    phase = DownloadPhase.Downloading,
+                    progress = 0.42f,
+                ),
+            )
+        val png =
+            renderToFile(900, 600, playing = true, name = "downloads", tab = DesktopTab.Downloads, downloads = entries)
         assertTrue(png.length() > 2_000L)
     }
 
@@ -695,6 +718,7 @@ class DesktopAppRenderTest {
         searchSort: TrackSortKey = TrackSortKey.Original,
         searchSortDescending: Boolean = false,
         lyrics: LyricsUiState = LyricsUiState.Idle,
+        downloads: List<DownloadEntry> = emptyList(),
         seed: Color = DefaultThemeColor,
         stickers: StickerDensity = StickerDensity.Subtle,
     ): File {
@@ -736,6 +760,9 @@ class DesktopAppRenderTest {
                             searchSort = searchSort,
                             searchSortDescending = searchSortDescending,
                             lyrics = lyrics,
+                            downloads = downloads,
+                            downloadFolder = "C:\\Users\\me\\Music\\ArchiveTune",
+                            onDownloadTrack = {},
                         )
                     }
                 }

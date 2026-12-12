@@ -28,9 +28,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -88,13 +90,16 @@ fun TrackList(
     nowPlayingId: String? = null,
     compact: Boolean = false,
     swipeActions: TrackSwipeActions? = null,
+    /** Null hides the row's download arrow; nothing to save without a network or a video id. */
+    onDownload: ((TrackRef) -> Unit)? = null,
 ) {
     LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp)) {
         itemsIndexed(tracks) { index, track ->
             val isCurrent = nowPlayingId != null && track.id == nowPlayingId
             val open: () -> Unit = { onPlay(index) }
             if (swipeActions == null) {
-                TrackRow(track, isCurrent, compact, Modifier.clickable(onClick = open))
+                val download = onDownload?.let { save -> { save(track) } }
+                TrackRow(track, isCurrent, compact, Modifier.clickable(onClick = open), download)
             } else {
                 val addToQueue = SwipeAction("Add to queue", Icons.AutoMirrored.Rounded.QueueMusic) { swipeActions.addToQueue(track) }
                 val playNext = SwipeAction("Play next", Icons.Rounded.SkipNext) { swipeActions.playNext(track) }
@@ -106,6 +111,7 @@ fun TrackList(
                         track = track,
                         isCurrent = isCurrent,
                         compact = compact,
+                        onDownload = onDownload?.let { save -> { save(track) } },
                         // Opaque, or the revealed hint shows through the row that is sliding over it.
                         modifier =
                             Modifier
@@ -124,6 +130,7 @@ private fun TrackRow(
     isCurrent: Boolean,
     compact: Boolean,
     modifier: Modifier = Modifier,
+    onDownload: (() -> Unit)? = null,
 ) {
     Row(
         modifier =
@@ -176,6 +183,16 @@ private fun TrackRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (onDownload != null) {
+            IconButton(onClick = onDownload, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = "Download",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

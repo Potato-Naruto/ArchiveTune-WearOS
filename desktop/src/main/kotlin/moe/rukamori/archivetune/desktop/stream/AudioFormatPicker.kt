@@ -33,6 +33,22 @@ internal fun pickAudioFormat(formats: List<PlayerResponse.StreamingData.Format>)
     return audioOnly.maxWithOrNull(compareBy({ it.bitrate }, { it.itag }))
 }
 
+/**
+ * The format a downloaded file should carry.
+ *
+ * MP4/AAC wins over the higher-bitrate Opus stream on purpose: jaudiotagger can write title,
+ * artist, album and cover art into an MP4 and cannot write anything into a WebM container, so the
+ * "better" stream would arrive as a file with no metadata at all. Anything else falls back to the
+ * playback pick, because an untagged file beats no file.
+ */
+internal fun pickDownloadFormat(formats: List<PlayerResponse.StreamingData.Format>): PlayerResponse.StreamingData.Format? {
+    val playable = formats.filter { it.isPlayable && it.hasAudio }
+    if (playable.isEmpty()) return null
+    val originalTracks = playable.filter { it.isDefaultAudioTrack }.ifEmpty { playable }
+    val mp4 = originalTracks.filter { it.isAudio && it.mimeType.contains("mp4", ignoreCase = true) }
+    return mp4.maxWithOrNull(compareBy({ it.bitrate }, { it.itag })) ?: pickAudioFormat(formats)
+}
+
 private val PlayerResponse.StreamingData.Format.isPlayable: Boolean
     get() = url != null || signatureCipher != null || cipher != null
 

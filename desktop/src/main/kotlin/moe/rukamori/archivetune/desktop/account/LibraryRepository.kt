@@ -9,6 +9,7 @@
 package moe.rukamori.archivetune.desktop.account
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
 import moe.rukamori.archivetune.desktop.browse.toTrackRef
 import moe.rukamori.archivetune.desktop.stream.ensureVisitorDataOnce
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
@@ -21,7 +22,11 @@ import moe.rukamori.archivetune.innertube.utils.completedOrThrow
  *
  * This is deliberately a small projection of [PlaylistItem] rather than the model itself: the UI
  * shows four fields, and a wire model with thirty endpoints has no business travelling to it.
+ *
+ * Serializable because the list is cached on disk: opening the app should show the playlists
+ * immediately instead of a spinner while the same library is fetched again.
  */
+@Serializable
 data class PlaylistSummary(
     val id: String,
     val title: String,

@@ -39,6 +39,29 @@ data class StoredSession(
 }
 
 /**
+ * The playlist list as it was the last time the account loaded it.
+ *
+ * Keyed by `datasyncId` so switching accounts cannot show the previous account's library while
+ * the new one is still being fetched.
+ */
+@Serializable
+data class CachedLibrary(
+    @SerialName("account") val account: String = "",
+    @SerialName("playlists") val playlists: List<PlaylistSummary> = emptyList(),
+)
+
+/**
+ * The lyric offset of each song the user has nudged.
+ *
+ * Per song rather than per provider: a mistimed file is mistimed for that recording, and carrying
+ * one song's correction onto the next is what made the single global value useless.
+ */
+@Serializable
+data class StoredLyricOffsets(
+    @SerialName("offsets") val offsets: Map<String, Int> = emptyMap(),
+)
+
+/**
  * Everything the desktop remembers about how the user likes it.
  *
  * Deliberately small and flat: this is a JSON file a person could read, and a bug that drops one
@@ -70,6 +93,9 @@ data class DesktopSettings(
     @SerialName("sort_search") val searchSort: String = "original",
     @SerialName("sort_search_desc") val searchSortDescending: Boolean = false,
     @SerialName("playlist_added_at") val playlistAddedAt: Map<String, Long> = emptyMap(),
+    // Blank means the default (`~/Music/ArchiveTune`), which is also what a user who never opened
+    // the Downloads pane gets.
+    @SerialName("download_folder") val downloadFolder: String = "",
 )
 
 /**
@@ -87,6 +113,8 @@ class DesktopAccountStore(
 
     private val sessionFile: File get() = File(root, "session.json")
     private val settingsFile: File get() = File(root, "settings.json")
+    private val libraryFile: File get() = File(root, "library.json")
+    private val lyricOffsetsFile: File get() = File(root, "lyric_offsets.json")
 
     @Synchronized
     fun loadSession(): StoredSession =
@@ -103,6 +131,57 @@ class DesktopAccountStore(
     @Synchronized
     fun clearSession() {
         runCatching { sessionFile.delete() }
+    }
+
+    /**
+     * The cached playlists for [account], or nothing when the cache belongs to another account.
+     *
+     * A corrupt or foreign cache is the same as no cache: the next successful load rewrites it.
+     */
+    @Synchronized
+    fun loadPlaylists(account: String): List<PlaylistSummary> =
+        runCatching {
+            if (account.isBlank() || !libraryFile.isFile) return@runCatching emptyList()
+            val cached = json.decodeFromString<CachedLibrary>(libraryFile.readText())
+            if (cached.account == account) cached.playlists else emptyList()
+        }.getOrElse { emptyList() }
+
+    @Synchronized
+    fun savePlaylists(
+        account: String,
+        playlists: List<PlaylistSummary>,
+    ) {
+        if (account.isBlank()) return
+        writeAtomically(
+            libraryFile,
+            json.encodeToString(CachedLibrary.serializer(), CachedLibrary(account = account, playlists = playlists)),
+        )
+    }
+
+    @Synchronized
+    fun clearPlaylists() {
+        runCatching { libraryFile.delete() }
+    }
+
+    /**
+     * The per-song lyric offsets, keyed by track id.
+     *
+     * A corrupt or missing file is an empty map: the offsets are a convenience, and losing them
+     * must never keep the player from starting.
+     */
+    @Synchronized
+    fun loadLyricOffsets(): Map<String, Int> =
+        runCatching {
+            if (!lyricOffsetsFile.isFile) return@runCatching emptyMap()
+            json.decodeFromString<StoredLyricOffsets>(lyricOffsetsFile.readText()).offsets
+        }.getOrElse { emptyMap() }
+
+    @Synchronized
+    fun saveLyricOffsets(offsets: Map<String, Int>) {
+        writeAtomically(
+            lyricOffsetsFile,
+            json.encodeToString(StoredLyricOffsets.serializer(), StoredLyricOffsets(offsets = offsets)),
+        )
     }
 
     @Synchronized

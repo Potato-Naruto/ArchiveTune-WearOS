@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import moe.rukamori.archivetune.innertube.NewPipeUtils
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.YouTubeClient
+import moe.rukamori.archivetune.innertube.models.response.PlayerResponse
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -32,7 +33,14 @@ class InnerTubeStreamResolver(
     private val now: () -> Long = System::currentTimeMillis,
     private val clients: List<YouTubeClient> = DESKTOP_CLIENTS,
     private val ensureVisitorData: suspend () -> Unit = ::ensureVisitorDataOnce,
-    private val resolveWithClient: suspend (String, YouTubeClient) -> ResolvedStream = ::resolveWithInnerTube,
+    /**
+     * Which format to fetch. Playback keeps the default; downloads override it to ask for MP4,
+     * the one container the tag writer can put metadata into.
+     */
+    private val pickFormat: (List<PlayerResponse.StreamingData.Format>) -> PlayerResponse.StreamingData.Format? =
+        ::pickAudioFormat,
+    private val resolveWithClient: suspend (String, YouTubeClient) -> ResolvedStream =
+        { videoId, client -> resolveWithInnerTube(videoId, client, pickFormat) },
 ) : StreamResolver {
     // Bounded rather than unbounded: a long session would otherwise keep every URL it ever saw.
     private val cache = ConcurrentHashMap<String, ResolvedStream>()
@@ -74,12 +82,16 @@ private fun noStreamMessage(videoId: String): String =
  * no playable format (token-gated), no URL (token-gated or cipher unparsable) — but the caller
  * only needs to know that this client did not work, so the detail travels as the cause.
  */
-private suspend fun resolveWithInnerTube(videoId: String, client: YouTubeClient): ResolvedStream {
+private suspend fun resolveWithInnerTube(
+    videoId: String,
+    client: YouTubeClient,
+    pickFormat: (List<PlayerResponse.StreamingData.Format>) -> PlayerResponse.StreamingData.Format?,
+): ResolvedStream {
     val response = YouTube.player(videoId = videoId, client = client).getOrThrow()
     val streamingData = response.streamingData ?: error("no streaming data")
     val format =
-        pickAudioFormat(streamingData.adaptiveFormats)
-            ?: pickAudioFormat(streamingData.formats.orEmpty())
+        pickFormat(streamingData.adaptiveFormats)
+            ?: pickFormat(streamingData.formats.orEmpty())
             ?: error("no playable format")
     val url = NewPipeUtils.getStreamUrl(format, videoId, client).getOrThrow()
     val expiresAtMs = streamingData.expiresInSeconds?.let { System.currentTimeMillis() + it * 1_000L }

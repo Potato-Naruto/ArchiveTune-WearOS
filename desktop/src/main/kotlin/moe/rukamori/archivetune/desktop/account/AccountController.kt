@@ -134,7 +134,8 @@ class AccountController(
                     handle = session.accountHandle,
                     libraryEnabled = true,
                 )
-            refreshLibrary()
+            // Show the library as it was last time, then refresh it behind the list.
+            refreshLibrary(fromCache = true)
             return
         }
         scope.launch {
@@ -376,24 +377,53 @@ class AccountController(
             oauth.signOut()
             YouTube.authState = PlaybackAuthState()
             account = AccountState.SignedOut
+            // The next account must not start from a cached list it never loaded.
+            store.clearPlaylists()
             libraryState = LibraryState(signedOut = true)
         }
     }
 
-    /** Reloads the account's playlists. No-op while signed out of the cookie path. */
-    fun refreshLibrary() {
+    /**
+     * Reloads the account's playlists. No-op while signed out of the cookie path.
+     *
+     * [fromCache] paints the last saved list before the request starts, which is what a restart
+     * needs: the library only changes on YouTube Music, so refetching it is an update, not the
+     * source of the first frame. The request still runs, so a playlist added on the phone appears
+     * without the app having to be reopened.
+     */
+    fun refreshLibrary(fromCache: Boolean = false) {
         if (account !is AccountState.SignedIn) return
         if (!(account as AccountState.SignedIn).libraryEnabled) return
+        // The channel id is what the cache is filed under; the email can be blank on a cookie
+        // session and would then share one cache between accounts.
+        val accountKey = store.loadSession().dataSyncId
+        if (fromCache) {
+            val cached = store.loadPlaylists(accountKey)
+            if (cached.isNotEmpty()) libraryState = LibraryState(playlists = stampAddedDates(cached))
+        }
         scope.launch {
             libraryState = libraryState.copy(loading = true, error = null)
             val result = library.playlists()
             libraryState =
                 result.fold(
-                    onSuccess = { LibraryState(loading = false, playlists = stampAddedDates(it)) },
+                    onSuccess = { loaded ->
+                        val stamped = stampAddedDates(loaded)
+                        store.savePlaylists(accountKey, stamped)
+                        LibraryState(loading = false, playlists = stamped)
+                    },
                     onFailure = { failure ->
+                        // Offline is not an empty library: keep the cached rows on screen rather
+                        // than replacing them with an error the user cannot act on.
+                        val kept = libraryState.playlists
                         LibraryState(
                             loading = false,
-                            error = failure.message ?: "Could not load playlists.",
+                            playlists = kept,
+                            error =
+                                if (kept.isEmpty()) {
+                                    failure.message ?: "Could not load playlists."
+                                } else {
+                                    null
+                                },
                         )
                     },
                 )

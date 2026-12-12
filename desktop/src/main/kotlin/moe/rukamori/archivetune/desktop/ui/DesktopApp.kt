@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lyrics
@@ -77,6 +78,7 @@ import moe.rukamori.archivetune.desktop.account.LibraryState
 import moe.rukamori.archivetune.desktop.account.PlaylistDetailState
 import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
+import moe.rukamori.archivetune.desktop.download.DownloadEntry
 import moe.rukamori.archivetune.desktop.lyrics.LyricsMatch
 import moe.rukamori.archivetune.desktop.lyrics.LyricsSearchState
 import moe.rukamori.archivetune.desktop.lyrics.LyricsUiState
@@ -96,6 +98,7 @@ enum class DesktopTab {
     Library,
     Queue,
     Lyrics,
+    Downloads,
     ;
 
     companion object {
@@ -201,6 +204,16 @@ fun DesktopApp(
     /** Shift applied to the provider's lyric timing, in milliseconds. */
     lyricsOffsetMs: Long = 0L,
     onLyricsOffsetChange: (Long) -> Unit = {},
+    /** Files downloaded this session, newest first. */
+    downloads: List<DownloadEntry> = emptyList(),
+    /** Where downloads land, shown in the pane so the file can be found afterwards. */
+    downloadFolder: String = "",
+    /** Null hides the per-row arrow; the Downloads pane still offers the playing song. */
+    onDownloadTrack: ((TrackRef) -> Unit)? = null,
+    onDownloadNowPlaying: () -> Unit = {},
+    onChooseDownloadFolder: () -> Unit = {},
+    onOpenDownloadFolder: () -> Unit = {},
+    onClearDownloads: () -> Unit = {},
     /** Collapses the whole window into the small popout player. */
     onMinimizePlayer: () -> Unit = {},
 ) {
@@ -241,6 +254,7 @@ fun DesktopApp(
                             searchSortDescending = searchSortDescending,
                             onSearchSortChange = onSearchSortChange,
                             swipeActions = swipeActions,
+                            onDownload = onDownloadTrack,
                         )
 
                     DesktopTab.Library ->
@@ -264,6 +278,7 @@ fun DesktopApp(
                             trackSortDescending = trackSortDescending,
                             onTrackSortChange = onTrackSortChange,
                             swipeActions = swipeActions,
+                            onDownload = onDownloadTrack,
                         )
 
                     DesktopTab.Queue ->
@@ -273,6 +288,7 @@ fun DesktopApp(
                             nowPlayingId = state?.track?.id,
                             onPlayQueueItem = onPlayQueueItem,
                             compactRows = compactRows,
+                            onDownload = onDownloadTrack,
                         )
 
                     DesktopTab.Lyrics ->
@@ -290,6 +306,17 @@ fun DesktopApp(
                             // The same routing the transport uses, so a line clicked while the
                             // phone is playing seeks the phone.
                             onSeek = onSeek,
+                        )
+
+                    DesktopTab.Downloads ->
+                        DownloadsContent(
+                            entries = downloads,
+                            folder = downloadFolder,
+                            nowPlaying = state?.track,
+                            onDownloadNowPlaying = onDownloadNowPlaying,
+                            onChooseFolder = onChooseDownloadFolder,
+                            onOpenFolder = onOpenDownloadFolder,
+                            onClearDownloads = onClearDownloads,
                         )
                 }
             }
@@ -352,6 +379,12 @@ private fun ArchiveNavigationRail(
             onClick = { onTabChange(DesktopTab.Lyrics) },
             icon = { Icon(Icons.Rounded.Lyrics, contentDescription = "Lyrics") },
             label = { Text("Lyrics") },
+        )
+        NavigationRailItem(
+            selected = tab == DesktopTab.Downloads,
+            onClick = { onTabChange(DesktopTab.Downloads) },
+            icon = { Icon(Icons.Rounded.Download, contentDescription = "Downloads") },
+            label = { Text("Downloads") },
         )
         Spacer(Modifier.weight(1f))
         NavigationRailItem(
@@ -463,6 +496,7 @@ private fun BrowseContent(
     searchSortDescending: Boolean,
     onSearchSortChange: (TrackSortKey, Boolean) -> Unit,
     swipeActions: TrackSwipeActions?,
+    onDownload: ((TrackRef) -> Unit)?,
 ) {
     when {
         browse.searching && browse.results.isEmpty() -> CenteredMessage {
@@ -524,6 +558,7 @@ private fun BrowseContent(
                     nowPlayingId = nowPlayingId,
                     compact = compactRows,
                     swipeActions = swipeActions,
+                    onDownload = onDownload,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
@@ -591,6 +626,7 @@ private fun LibraryContent(
     trackSortDescending: Boolean,
     onTrackSortChange: (TrackSortKey, Boolean) -> Unit,
     swipeActions: TrackSwipeActions?,
+    onDownload: ((TrackRef) -> Unit)?,
 ) {
     when {
         detail != null ->
@@ -607,6 +643,7 @@ private fun LibraryContent(
                 trackSortDescending = trackSortDescending,
                 onTrackSortChange = onTrackSortChange,
                 swipeActions = swipeActions,
+                onDownload = onDownload,
             )
 
         library.needsCookie -> CenteredMessage {
@@ -787,6 +824,7 @@ private fun PlaylistDetailContent(
     trackSortDescending: Boolean,
     onTrackSortChange: (TrackSortKey, Boolean) -> Unit,
     swipeActions: TrackSwipeActions?,
+    onDownload: ((TrackRef) -> Unit)?,
 ) {
     // The visible list is the played list: "Play all" and a row click both take this exact
     // snapshot, so sorting can never make a row play the track that used to sit at its index.
@@ -916,6 +954,7 @@ private fun PlaylistDetailContent(
                     nowPlayingId = nowPlayingId,
                     compact = compactRows,
                     swipeActions = swipeActions,
+                    onDownload = onDownload,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
         }
@@ -929,6 +968,7 @@ private fun QueueContent(
     nowPlayingId: String?,
     onPlayQueueItem: (Int) -> Unit,
     compactRows: Boolean,
+    onDownload: ((TrackRef) -> Unit)?,
 ) {
     if (queue.isEmpty()) {
         CenteredMessage {
@@ -963,6 +1003,7 @@ private fun QueueContent(
             onPlay = onPlayQueueItem,
             nowPlayingId = nowPlayingId,
             compact = compactRows,
+            onDownload = onDownload,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
     }

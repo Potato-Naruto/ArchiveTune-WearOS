@@ -53,6 +53,8 @@ import moe.rukamori.archivetune.desktop.devices.LOCAL_DEVICE_ID
 import moe.rukamori.archivetune.desktop.devices.deviceChoices
 import moe.rukamori.archivetune.desktop.devices.handoffBlockedReason
 import moe.rukamori.archivetune.desktop.devices.playOnIndicator
+import moe.rukamori.archivetune.desktop.download.SongDownloader
+import moe.rukamori.archivetune.desktop.download.downloadDirectory
 import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsController
 import moe.rukamori.archivetune.desktop.lyrics.AiLyricsConfig
 import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsAi
@@ -63,6 +65,7 @@ import moe.rukamori.archivetune.desktop.player.openVlcPlayer
 import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
 import moe.rukamori.archivetune.desktop.sort.TrackSortKey
 import moe.rukamori.archivetune.desktop.stream.InnerTubeStreamResolver
+import moe.rukamori.archivetune.desktop.stream.pickDownloadFormat
 import moe.rukamori.archivetune.desktop.ui.AccountPane
 import moe.rukamori.archivetune.desktop.ui.ArchiveTuneTheme
 import moe.rukamori.archivetune.desktop.ui.CloseAction
@@ -79,8 +82,10 @@ import moe.rukamori.archivetune.desktop.ui.TrackSwipeActions
 import moe.rukamori.archivetune.desktop.ui.TrayIconPainter
 import moe.rukamori.archivetune.desktop.ui.accountDisplayName
 import moe.rukamori.archivetune.desktop.ui.chooseAudioFiles
+import moe.rukamori.archivetune.desktop.ui.chooseDownloadFolder
 import moe.rukamori.archivetune.desktop.ui.closeAction
 import moe.rukamori.archivetune.desktop.ui.filesToTracks
+import moe.rukamori.archivetune.desktop.ui.openDownloadFolder
 import moe.rukamori.archivetune.desktop.ui.playPauseLabel
 import moe.rukamori.archivetune.desktop.ui.prefetchColorScheme
 import moe.rukamori.archivetune.desktop.ui.settingsSeed
@@ -234,6 +239,21 @@ fun main(args: Array<String>) {
         // Read once per composition so the window and the setters agree on what is currently
         // stored; every write still goes through `accountController.settings` for the freshest copy.
         val settings = accountController.settings
+        // Song-keyed lyric offsets, read once per process: the map is what makes a correction stick
+        // to the recording it was made for instead of to whatever plays next.
+        val lyricOffsets = remember { mutableStateOf(store.loadLyricOffsets()) }
+        // Its own resolver: downloads ask for MP4, the only container the tag writer can put
+        // title, artist, album and cover art into.
+        val downloadResolver = remember { InnerTubeStreamResolver(pickFormat = ::pickDownloadFormat) }
+        val downloader =
+            remember {
+                SongDownloader(
+                    scope = scope,
+                    resolveStream = { videoId -> downloadResolver.resolve(videoId) },
+                    directory = { downloadDirectory(accountController.settings.downloadFolder) },
+                )
+            }
+        val downloads by downloader.entries.collectAsState()
         // Both windows take their palette from here, so the popout cannot drift out of the theme
         // the full window is wearing.
         val themeMode = ThemeMode.fromStorage(settings.darkTheme)
@@ -625,12 +645,42 @@ fun main(args: Array<String>) {
                                     onSearchLyrics = lyrics::search,
                                     onOpenLyricsMatch = lyrics::openMatch,
                                     onCloseLyricsSearch = lyrics::closeSearch,
-                                    lyricsOffsetMs = settings.lyricsOffsetMs.toLong(),
+                                    // This recording's stored correction, or the global default for a
+                                    // song nobody has nudged yet.
+                                    lyricsOffsetMs =
+                                        (
+                                            shownState?.track?.id?.let { id -> lyricOffsets.value[id] }
+                                                ?: settings.lyricsOffsetMs
+                                        ).toLong(),
                                     onLyricsOffsetChange = { offsetMs ->
-                                        persistSettings(
-                                            accountController.settings.copy(lyricsOffsetMs = offsetMs.toInt()),
-                                        )
+                                        val trackId = shownState?.track?.id
+                                        if (trackId != null) {
+                                            val next = lyricOffsets.value + (trackId to offsetMs.toInt())
+                                            lyricOffsets.value = next
+                                            store.saveLyricOffsets(next)
+                                        } else {
+                                            // Nothing playing: the pane is showing a search hit, so the
+                                            // correction can only be stored as the default.
+                                            persistSettings(
+                                                accountController.settings.copy(lyricsOffsetMs = offsetMs.toInt()),
+                                            )
+                                        }
                                     },
+                                    downloads = downloads,
+                                    downloadFolder = downloadDirectory(settings.downloadFolder).absolutePath,
+                                    onDownloadTrack = downloader::download,
+                                    onDownloadNowPlaying = { shownState?.track?.let(downloader::download) },
+                                    onChooseDownloadFolder = {
+                                        chooseDownloadFolder(settings.downloadFolder)?.let { folder ->
+                                            persistSettings(
+                                                accountController.settings.copy(downloadFolder = folder.absolutePath),
+                                            )
+                                        }
+                                    },
+                                    onOpenDownloadFolder = {
+                                        openDownloadFolder(downloadDirectory(settings.downloadFolder))
+                                    },
+                                    onClearDownloads = downloader::clearFinished,
                                     onMinimizePlayer = {
                                         compactPlayer = true
                                         windowRef.value?.isVisible = false
