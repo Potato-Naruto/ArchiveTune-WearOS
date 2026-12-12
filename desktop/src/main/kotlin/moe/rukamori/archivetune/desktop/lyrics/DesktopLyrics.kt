@@ -7,6 +7,7 @@
 
 package moe.rukamori.archivetune.desktop.lyrics
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,16 @@ enum class DesktopLyricsProvider(
     }
 }
 
+/**
+ * The order a lookup tries: the picked provider first, then every other one.
+ *
+ * A track one provider does not know is often on another — a remix on Musixmatch but not LrcLib,
+ * or a regional release only Unison has. Stopping at the picker turned that into "No lyrics",
+ * which is the one answer a player should not give while other providers are still worth asking.
+ */
+internal fun providerOrder(selected: DesktopLyricsProvider): List<DesktopLyricsProvider> =
+    listOf(selected) + DesktopLyricsProvider.entries.filter { it != selected }
+
 /** One line of lyrics, or [atMs] = -1 when the provider only had the plain text. */
 data class LyricLine(
     val atMs: Long,
@@ -54,7 +65,107 @@ sealed interface LyricsUiState {
 
     data class Loaded(
         val lines: List<LyricLine>,
+        /** The provider that actually answered, which may not be the one picked in Settings. */
+        val provider: DesktopLyricsProvider = DesktopLyricsProvider.LrcLib,
+        /** Latin-alphabet reading of [lines], index for index; null when there is none. */
+        val romanized: List<String>? = null,
+        val romanizing: Boolean = false,
+        val romanizationError: String? = null,
     ) : LyricsUiState
+}
+
+/** One song a search found, already parsed so opening it costs no second request. */
+data class LyricsMatch(
+    val provider: DesktopLyricsProvider,
+    val title: String,
+    val artist: String,
+    val lines: List<LyricLine>,
+)
+
+sealed interface LyricsSearchState {
+    data object Idle : LyricsSearchState
+
+    data class Searching(val query: String) : LyricsSearchState
+
+    /** An empty [matches] list is a search that finished with nothing, not a search in progress. */
+    data class Results(
+        val query: String,
+        val matches: List<LyricsMatch>,
+    ) : LyricsSearchState
+}
+
+/** One provider request. Kept out of the controller so search and lookup cannot diverge. */
+internal suspend fun fetchProviderLyrics(
+    provider: DesktopLyricsProvider,
+    title: String,
+    artist: String,
+    duration: Int,
+): Result<String> =
+    when (provider) {
+        DesktopLyricsProvider.LrcLib -> LrcLib.getLyrics(title = title, artist = artist, duration = duration)
+        DesktopLyricsProvider.Musixmatch -> musixmatchLyrics(title = title, artist = artist, durationSeconds = duration)
+        DesktopLyricsProvider.BetterLyrics ->
+            BetterLyrics.getLyrics(title = title, artist = artist, durationSeconds = duration)
+
+        DesktopLyricsProvider.BetterLyricsPortato ->
+            BetterLyrics.getPortatoLyrics(title = title, artist = artist, durationSeconds = duration)
+
+        DesktopLyricsProvider.YouLyPlus ->
+            YouLyPlus.getLyrics(title = title, artist = artist, durationSeconds = duration)
+
+        DesktopLyricsProvider.Unison ->
+            Unison.getLyrics(title = title, artist = artist, durationSeconds = duration)
+    }
+
+/**
+ * Free-text search across every provider.
+ *
+ * LrcLib is the only one with a free-text endpoint, so it answers the query as written — that is
+ * what makes a title mismatch ("… (Remix)" on the stream, the plain title in the database) findable.
+ * The rest take a title/artist pair, so they are asked with the playing artist as the hint.
+ */
+internal suspend fun searchAcrossProviders(
+    query: String,
+    artistHint: String,
+): List<LyricsMatch> {
+    val clean = query.trim()
+    if (clean.isEmpty()) return emptyList()
+    val matches = mutableListOf<LyricsMatch>()
+
+    runCatching { searchLrcLib(clean) }
+        .getOrDefault(emptyList())
+        .take(12)
+        .forEach { track ->
+            val text =
+                track.syncedLyrics?.takeIf { it.isNotBlank() }
+                    ?: track.plainLyrics?.takeIf { it.isNotBlank() }
+            val lines = text?.let(::parseLyrics).orEmpty()
+            if (lines.isNotEmpty()) {
+                matches += LyricsMatch(DesktopLyricsProvider.LrcLib, track.trackName, track.artistName, lines)
+            }
+        }
+
+    val artist = artistHint.trim()
+    if (artist.isNotEmpty()) {
+        DesktopLyricsProvider.entries
+            .filter { it != DesktopLyricsProvider.LrcLib }
+            .forEach { candidate ->
+                val answer =
+                    try {
+                        fetchProviderLyrics(candidate, clean, artist, -1).getOrNull()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                val lines = answer?.let(::parseLyrics).orEmpty()
+                if (lines.isNotEmpty()) matches += LyricsMatch(candidate, clean, artist, lines)
+            }
+    }
+
+    // The same recording is usually on several providers; one row per distinct opening line keeps
+    // the list about songs rather than about services.
+    return matches.distinctBy { match -> match.lines.firstOrNull()?.text?.trim()?.lowercase() }
 }
 
 /**
@@ -69,37 +180,35 @@ class DesktopLyricsController(
     /** Read per lookup so switching provider in settings applies without rebuilding the app. */
     private val provider: () -> DesktopLyricsProvider = { DesktopLyricsProvider.LrcLib },
     private val fetch: suspend (DesktopLyricsProvider, String, String, Int) -> Result<String> =
-        { provider, title, artist, duration ->
-            when (provider) {
-                DesktopLyricsProvider.LrcLib -> LrcLib.getLyrics(title = title, artist = artist, duration = duration)
-                DesktopLyricsProvider.Musixmatch -> musixmatchLyrics(title = title, artist = artist, durationSeconds = duration)
-                DesktopLyricsProvider.BetterLyrics ->
-                    BetterLyrics.getLyrics(title = title, artist = artist, durationSeconds = duration)
-
-                DesktopLyricsProvider.BetterLyricsPortato ->
-                    BetterLyrics.getPortatoLyrics(title = title, artist = artist, durationSeconds = duration)
-
-                DesktopLyricsProvider.YouLyPlus ->
-                    YouLyPlus.getLyrics(title = title, artist = artist, durationSeconds = duration)
-
-                DesktopLyricsProvider.Unison ->
-                    Unison.getLyrics(title = title, artist = artist, durationSeconds = duration)
-            }
-        },
+        { chosen, title, artist, duration -> fetchProviderLyrics(chosen, title, artist, duration) },
+    /** Read per lookup for the same reason as [provider]: the switch applies immediately. */
+    private val romanizationEnabled: () -> Boolean = { false },
+    /** The AI call; null keeps the controller usable in tests and in headless runs. */
+    private val romanizer: (suspend (List<String>) -> Result<List<String>>)? = null,
+    /** The provider sweep behind the search box; injected so tests need no network. */
+    private val findMatches: suspend (String, String) -> List<LyricsMatch> = ::searchAcrossProviders,
 ) {
     private val _state = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
     val state: StateFlow<LyricsUiState> = _state.asStateFlow()
 
+    private val _searchState = MutableStateFlow<LyricsSearchState>(LyricsSearchState.Idle)
+    val searchState: StateFlow<LyricsSearchState> = _searchState.asStateFlow()
+
     private var current: TrackRef? = null
     private var currentProvider: DesktopLyricsProvider? = null
     private var job: Job? = null
+    private var romanizeJob: Job? = null
+    private var searchJob: Job? = null
 
     fun show(track: TrackRef?) {
         val chosen = provider()
         if (track == null) {
             job?.cancel()
+            romanizeJob?.cancel()
+            searchJob?.cancel()
             current = null
             currentProvider = null
+            _searchState.value = LyricsSearchState.Idle
             _state.value = LyricsUiState.Idle
             return
         }
@@ -109,21 +218,45 @@ class DesktopLyricsController(
         current = track
         currentProvider = chosen
         job?.cancel()
+        romanizeJob?.cancel()
+        searchJob?.cancel()
+        _searchState.value = LyricsSearchState.Idle
         if (track.title.isBlank()) {
             _state.value = LyricsUiState.None
             return
         }
         _state.value = LyricsUiState.Loading
+        val record = track
         job =
             scope.launch {
                 // LrcLib only accepts an exact match within two seconds; a stream whose length is
                 // not known yet is better served by its relevance ranking than by "no lyrics".
-                val duration = if (track.durationMs > 0) (track.durationMs / 1_000).toInt() else -1
-                val text =
-                    runCatching { fetch(chosen, track.title, track.artist, duration) }.getOrNull()?.getOrNull()
-                if (current?.id != track.id || currentProvider != chosen) return@launch
+                val duration = if (record.durationMs > 0) (record.durationMs / 1_000).toInt() else -1
+                var served: DesktopLyricsProvider? = null
+                var text: String? = null
+                for (candidate in providerOrder(chosen)) {
+                    val answer =
+                        try {
+                            fetch(candidate, record.title, record.artist, duration).getOrNull()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    if (!answer.isNullOrBlank() && parseLyrics(answer).isNotEmpty()) {
+                        served = candidate
+                        text = answer
+                        break
+                    }
+                }
+                if (current?.id != record.id || currentProvider != chosen) return@launch
                 val lines = text?.let(::parseLyrics).orEmpty()
-                _state.value = if (lines.isEmpty()) LyricsUiState.None else LyricsUiState.Loaded(lines)
+                if (served == null || lines.isEmpty()) {
+                    _state.value = LyricsUiState.None
+                    return@launch
+                }
+                _state.value = LyricsUiState.Loaded(lines = lines, provider = served)
+                romanize(lines, served)
             }
     }
 
@@ -132,6 +265,111 @@ class DesktopLyricsController(
         val track = current ?: return
         current = null
         show(track)
+    }
+
+    /** Applies or clears romanization after the Settings switch changes. */
+    fun refreshRomanization() {
+        val loaded = _state.value as? LyricsUiState.Loaded ?: return
+        if (!romanizationEnabled()) {
+            romanizeJob?.cancel()
+            if (loaded.romanized != null || loaded.romanizing || loaded.romanizationError != null) {
+                _state.value = loaded.copy(romanized = null, romanizing = false, romanizationError = null)
+            }
+            return
+        }
+        if (loaded.romanized == null && !loaded.romanizing) romanize(loaded.lines, loaded.provider)
+    }
+
+    /** Searches every provider for [query]; the results replace the pane until one is opened. */
+    fun search(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            closeSearch()
+            return
+        }
+        searchJob?.cancel()
+        _searchState.value = LyricsSearchState.Searching(clean)
+        val artist = current?.artist.orEmpty()
+        searchJob =
+            scope.launch {
+                val matches =
+                    try {
+                        findMatches(clean, artist)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                _searchState.value = LyricsSearchState.Results(clean, matches)
+            }
+    }
+
+    /** Shows a search hit without another lookup; its lyrics are already parsed. */
+    fun openMatch(match: LyricsMatch) {
+        searchJob?.cancel()
+        _searchState.value = LyricsSearchState.Idle
+        job?.cancel()
+        romanizeJob?.cancel()
+        // A hit is not the playing track, so the next `show` for the same song must look it up
+        // again rather than deciding it is already on screen.
+        current = null
+        currentProvider = provider()
+        _state.value = LyricsUiState.Loaded(match.lines, match.provider)
+        romanize(match.lines, match.provider)
+    }
+
+    fun closeSearch() {
+        searchJob?.cancel()
+        _searchState.value = LyricsSearchState.Idle
+    }
+
+    private fun romanize(
+        lines: List<LyricLine>,
+        servedBy: DesktopLyricsProvider,
+    ) {
+        val runner = romanizer ?: return
+        if (!romanizationEnabled()) return
+        val texts = lines.map { it.text }
+        // A Latin-only song needs no transliteration; asking would spend tokens to return the same
+        // lines, and an error there would look like a broken feature on every English track.
+        if (texts.none { line -> line.any { it.code > 0x7f } }) return
+        val recordId = current?.id
+        _state.value = LyricsUiState.Loaded(lines = lines, provider = servedBy, romanizing = true)
+        romanizeJob?.cancel()
+        romanizeJob =
+            scope.launch {
+                val result =
+                    try {
+                        runner(texts)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
+                if (current?.id != recordId) return@launch
+                if (_state.value !is LyricsUiState.Loaded) return@launch
+                val romanized = result.getOrNull()
+                _state.value =
+                    when {
+                        romanized != null && romanized.size == lines.size ->
+                            LyricsUiState.Loaded(lines, servedBy, romanized = romanized)
+
+                        romanized != null ->
+                            LyricsUiState.Loaded(
+                                lines,
+                                servedBy,
+                                romanizationError = "The AI returned ${romanized.size} lines for ${lines.size}",
+                            )
+
+                        else ->
+                            LyricsUiState.Loaded(
+                                lines,
+                                servedBy,
+                                romanizationError =
+                                    result.exceptionOrNull()?.message ?: "Romanization failed",
+                            )
+                    }
+            }
     }
 }
 

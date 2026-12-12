@@ -52,6 +52,12 @@ data class DesktopSettings(
     @SerialName("seed_color") val seedColor: Long = 0xFFED5564,
     @SerialName("compact_rows") val compactRows: Boolean = false,
     @SerialName("lyrics_provider") val lyricsProvider: String = "lrclib",
+    @SerialName("romanize_lyrics") val romanizeLyrics: Boolean = false,
+    // An OpenAI-compatible endpoint, so OpenRouter, a local server and a direct provider key all
+    // live behind the same three fields. Blank endpoint means OpenRouter.
+    @SerialName("ai_base_url") val aiBaseUrl: String = "",
+    @SerialName("ai_model") val aiModel: String = "",
+    @SerialName("ai_api_key") val aiApiKey: String = "",
     @SerialName("swipe_actions_reversed") val swipeActionsReversed: Boolean = false,
     @SerialName("sticker_density") val stickerDensity: String = "subtle",
     @SerialName("sort_library") val librarySort: String = "original",

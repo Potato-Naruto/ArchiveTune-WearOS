@@ -77,6 +77,8 @@ import moe.rukamori.archivetune.desktop.account.LibraryState
 import moe.rukamori.archivetune.desktop.account.PlaylistDetailState
 import moe.rukamori.archivetune.desktop.account.PlaylistSummary
 import moe.rukamori.archivetune.desktop.browse.BrowseUiState
+import moe.rukamori.archivetune.desktop.lyrics.LyricsMatch
+import moe.rukamori.archivetune.desktop.lyrics.LyricsSearchState
 import moe.rukamori.archivetune.desktop.lyrics.LyricsUiState
 import moe.rukamori.archivetune.desktop.sort.PlaylistSortKey
 import moe.rukamori.archivetune.desktop.sort.TrackSortKey
@@ -192,6 +194,10 @@ fun DesktopApp(
     onOpenDevices: () -> Unit = {},
     lyrics: LyricsUiState = LyricsUiState.Idle,
     onRetryLyrics: () -> Unit = {},
+    lyricsSearch: LyricsSearchState = LyricsSearchState.Idle,
+    onSearchLyrics: (String) -> Unit = {},
+    onOpenLyricsMatch: (LyricsMatch) -> Unit = {},
+    onCloseLyricsSearch: () -> Unit = {},
     /** Collapses the whole window into the small popout player. */
     onMinimizePlayer: () -> Unit = {},
 ) {
@@ -271,6 +277,11 @@ fun DesktopApp(
                             lyrics = lyrics,
                             positionMs = state?.positionMs ?: 0L,
                             onRetry = onRetryLyrics,
+                            searchState = lyricsSearch,
+                            searchSeed = state?.track?.let { "${it.title} ${it.artist}".trim() }.orEmpty(),
+                            onSearch = onSearchLyrics,
+                            onOpenMatch = onOpenLyricsMatch,
+                            onCloseSearch = onCloseLyricsSearch,
                             // The same routing the transport uses, so a line clicked while the
                             // phone is playing seeks the phone.
                             onSeek = onSeek,

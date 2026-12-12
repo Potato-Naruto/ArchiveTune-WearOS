@@ -17,6 +17,7 @@ import org.junit.Assume.assumeTrue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopLyricsTest {
@@ -124,6 +125,114 @@ class DesktopLyricsTest {
 
         assertEquals(listOf(DesktopLyricsProvider.LrcLib, DesktopLyricsProvider.Musixmatch), calls)
         assertTrue(controller.state.value is LyricsUiState.Loaded)
+    }
+
+    /** A provider that has nothing must not end the lookup while another one may have it. */
+    @Test
+    fun `the lookup falls through to the next provider`() {
+        val track = TrackRef("fallback-test", "A Song", "An Artist", 200_000L)
+        val calls = mutableListOf<DesktopLyricsProvider>()
+        val controller =
+            DesktopLyricsController(
+                scope = CoroutineScope(Dispatchers.Unconfined),
+                provider = { DesktopLyricsProvider.LrcLib },
+                fetch = { chosen, _, _, _ ->
+                    calls += chosen
+                    if (chosen == DesktopLyricsProvider.Unison) {
+                        Result.success("[00:01.00]found it")
+                    } else {
+                        Result.failure(IllegalStateException("no lyrics"))
+                    }
+                },
+            )
+
+        controller.show(track)
+
+        val loaded = controller.state.value as? LyricsUiState.Loaded
+        assertNotNull(loaded)
+        assertEquals(DesktopLyricsProvider.Unison, loaded.provider)
+        assertEquals(DesktopLyricsProvider.entries.toList(), calls)
+    }
+
+    @Test
+    fun `romanization is shown under the lines and skipped for Latin lyrics`() {
+        val track = TrackRef("romanize-test", "Song", "Artist", 200_000L)
+        var requested = 0
+        val controller =
+            DesktopLyricsController(
+                scope = CoroutineScope(Dispatchers.Unconfined),
+                romanizationEnabled = { true },
+                romanizer = { lines ->
+                    requested++
+                    Result.success(lines.map { "romanized: $it" })
+                },
+                fetch = { _, _, _, _ -> Result.success("[00:01.00]\u3053\u3093\u306b\u3061\u306f") },
+            )
+
+        controller.show(track)
+
+        val loaded = controller.state.value as? LyricsUiState.Loaded
+        assertNotNull(loaded)
+        assertEquals(listOf("romanized: \u3053\u3093\u306b\u3061\u306f"), loaded.romanized)
+        assertEquals(1, requested)
+
+        val latin =
+            DesktopLyricsController(
+                scope = CoroutineScope(Dispatchers.Unconfined),
+                romanizationEnabled = { true },
+                romanizer = { lines ->
+                    requested++
+                    Result.success(lines)
+                },
+                fetch = { _, _, _, _ -> Result.success("[00:01.00]hello") },
+            )
+        latin.show(TrackRef("latin", "Song", "Artist", 200_000L))
+
+        assertEquals(1, requested, "a Latin-only song must not call the AI")
+        assertNull((latin.state.value as? LyricsUiState.Loaded)?.romanized)
+    }
+
+    @Test
+    fun `search results can be opened without another lookup`() {
+        val matches =
+            listOf(
+                LyricsMatch(
+                    provider = DesktopLyricsProvider.LrcLib,
+                    title = "Plain Title",
+                    artist = "Artist",
+                    lines = parseLyrics("[00:01.00]found by search"),
+                ),
+            )
+        var lookups = 0
+        val controller =
+            DesktopLyricsController(
+                scope = CoroutineScope(Dispatchers.Unconfined),
+                fetch = { _, _, _, _ ->
+                    lookups++
+                    Result.failure(IllegalStateException("should not be called"))
+                },
+                findMatches = { query, _ -> if (query == "remix title") matches else emptyList() },
+            )
+
+        controller.search("remix title")
+        val results = controller.searchState.value as? LyricsSearchState.Results
+        assertNotNull(results)
+        assertEquals(matches, results.matches)
+
+        controller.openMatch(matches.first())
+
+        val loaded = controller.state.value as? LyricsUiState.Loaded
+        assertNotNull(loaded)
+        assertEquals("found by search", loaded.lines.single().text)
+        assertEquals(0, lookups)
+        assertEquals(LyricsSearchState.Idle, controller.searchState.value)
+    }
+
+    @Test
+    fun `a fenced JSON reply still parses as a romanization array`() {
+        val parsed = DesktopLyricsAi.parseRomanizedArray("```json\n[\"ni hao\", \"zai jian\"]\n```")
+
+        assertEquals(listOf("ni hao", "zai jian"), parsed)
     }
 
     /** The second provider, end to end: token, macro subtitles, and whichever text it returns. */

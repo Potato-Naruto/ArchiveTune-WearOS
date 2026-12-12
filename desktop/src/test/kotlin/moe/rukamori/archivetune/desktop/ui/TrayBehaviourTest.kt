@@ -72,6 +72,14 @@ class TrayBehaviourTest {
     }
 
     @Test
+    fun `an installer close request quits even when a tray exists`() {
+        // Restart Manager closes the app during uninstall through the same close path as the X.
+        // Hiding there leaves every file locked, which is how the MSI uninstalled "successfully"
+        // while keeping the whole install.
+        assertEquals(CloseAction.Quit, closeAction(trayAvailable = true, installerRunning = true))
+    }
+
+    @Test
     fun `closing quits when there is no tray to hide into`() {
         // The dangerous case: hiding with nowhere to hide makes the app unreachable.
         assertEquals(CloseAction.Quit, closeAction(trayAvailable = false))

@@ -354,6 +354,63 @@ val verifyMsiInstall by
         }
     }
 
+/**
+ * Adds the quit-the-running-app custom action jpackage leaves out.
+ *
+ * Without it an uninstall while the app is open reports success and deletes nothing: Windows
+ * Installer cannot remove the files the running JVM holds, and it does not fail the uninstall for
+ * that. `installer/patch-msi.ps1` explains the two rows it inserts.
+ */
+val patchMsiQuitAction by
+    tasks.registering {
+        group = "distribution"
+        description = "Adds the action that quits a running ArchiveTune before the uninstaller removes files."
+
+        mustRunAfter("packageMsi")
+
+        onlyIf {
+            val onWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+            if (!onWindows) logger.lifecycle("[msi] skipped patching: the installer is Windows-only")
+            onWindows
+        }
+
+        doLast {
+            val msi =
+                layout.buildDirectory
+                    .get()
+                    .asFile.resolve("compose/binaries/main/msi")
+                    .listFiles { file -> file.isFile && file.extension.equals("msi", ignoreCase = true) }
+                    ?.maxByOrNull { it.lastModified() }
+                    ?: throw GradleException("[msi] no installer to patch - run packageMsi first")
+
+            val powershell =
+                File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+            val process =
+                ProcessBuilder(
+                    powershell.absolutePath,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    project.file("installer/patch-msi.ps1").absolutePath,
+                    "-Msi",
+                    msi.absolutePath,
+                )
+                    .redirectErrorStream(true)
+                    .start()
+            val output = process.inputStream.readBytes().decodeToString()
+            if (process.waitFor() != 0) {
+                throw GradleException("[msi] patching failed (${process.exitValue()}): $output")
+            }
+            logger.lifecycle(output.trim())
+        }
+    }
+
+// Both routes matter: `verifyMsiInstall` must smoke-test the patched package, and a plain
+// `packageMsi` must not leave an unpatched installer behind for someone to ship.
+tasks.matching { it.name == "packageMsi" }.configureEach { finalizedBy(patchMsiQuitAction) }
+tasks.matching { it.name == "verifyMsiInstall" }.configureEach { dependsOn(patchMsiQuitAction) }
+
 tasks.test {
     // Network-gated tests must be able to see the flag. A long-lived Gradle daemon keeps the
     // environment it was started with, so a shell variable set afterwards would be swallowed;

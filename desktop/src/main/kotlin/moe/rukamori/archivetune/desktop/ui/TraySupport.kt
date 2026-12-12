@@ -3,7 +3,6 @@
  * © Rukamori — github.com/rukamori
  * GPL-3.0 License | Contributors: see git history
  * Do not remove or alter this notice. - Per GPL-3.0 Section 4 & Section 5
- * Portions © vossgraves — github.com/vossgraves
  */
 
 package moe.rukamori.archivetune.desktop.ui
@@ -23,9 +22,21 @@ internal enum class CloseAction {
  * Hiding with nowhere to hide leaves a running process with no window, no tray icon and no way
  * back — the user's only recourse is Task Manager. `SystemTray.isSupported()` is false on some
  * remote sessions and headless setups, so this is not a theoretical branch.
+ *
+ * [installerRunning] overrides both: Windows Installer shuts a running app down through Restart
+ * Manager, and that arrives as an ordinary close request. Hiding to the tray instead kept every
+ * jar and DLL locked, so the uninstaller reported success while quietly leaving the whole install
+ * behind. When an uninstall is the thing asking, the app has to actually go.
  */
-internal fun closeAction(trayAvailable: Boolean): CloseAction =
-    if (trayAvailable) CloseAction.HideToTray else CloseAction.Quit
+internal fun closeAction(
+    trayAvailable: Boolean,
+    installerRunning: Boolean = false,
+): CloseAction =
+    when {
+        installerRunning -> CloseAction.Quit
+        trayAvailable -> CloseAction.HideToTray
+        else -> CloseAction.Quit
+    }
 
 /**
  * Tray-menu wording for the transport toggle.

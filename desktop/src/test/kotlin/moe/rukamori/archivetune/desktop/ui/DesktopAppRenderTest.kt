@@ -46,6 +46,14 @@ import kotlin.math.abs
  * available. Rendering through [ImageComposeScene] is stronger: it proves the composable lays out
  * and draws at the sizes that matter, and leaves a PNG a human can look at.
  */
+/**
+ * Height of the search bar and provider caption above the lyric list at density 1.
+ *
+ * The list itself is what the sung line is centred in, so the tests that measure its position have
+ * to allow for the header the pane gained with lyrics search.
+ */
+private const val SEARCH_HEADER_PX = 101
+
 class DesktopAppRenderTest {
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
@@ -413,11 +421,14 @@ class DesktopAppRenderTest {
 
         checkNotNull(band) { "no pixel matched the highlight colour $primary, so the sung line did not draw" }
         val centre = (band.first + band.last) / 2
-        // A row is 40 px, and the old padding error moved the centre by 24, so 8 px still fails on
-        // it while allowing for font ascent and descent differences between machines.
+        // The list no longer fills the tab: the search bar and the provider caption sit above it,
+        // so the sung line centres on the middle of the list, which is that much lower.
+        val listCentre = height / 2 + SEARCH_HEADER_PX / 2
+        // A row is 60 px, and the old padding error moved the centre by 24, so 8 px still fails on
+        // it while allowing for post-bar geometry and font ascent/descent differences.
         assertTrue(
-            "sung line occupies rows ${band.first}..${band.last}, centring at $centre instead of ${height / 2}",
-            abs(centre - height / 2) <= 8,
+            "sung line occupies rows ${band.first}..${band.last}, centring at $centre instead of $listCentre",
+            abs(centre - listCentre) <= 8,
         )
     }
 
@@ -540,8 +551,9 @@ class DesktopAppRenderTest {
             }
         try {
             scene.render()
-            // Beside the rail and below the top bar: the first rows of the lyric list.
-            val target = Offset(600f, 167f)
+            // Beside the rail, below the top bar and the lyrics search bar: the first rows of the
+            // lyric list.
+            val target = Offset(600f, 167f + SEARCH_HEADER_PX.toFloat())
             scene.sendPointerEvent(PointerEventType.Press, target)
             scene.sendPointerEvent(PointerEventType.Release, target)
             scene.render()

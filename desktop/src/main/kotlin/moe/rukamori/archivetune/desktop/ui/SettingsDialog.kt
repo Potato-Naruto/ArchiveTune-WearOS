@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import moe.rukamori.archivetune.desktop.account.AccountState
 import moe.rukamori.archivetune.desktop.account.DesktopSettings
@@ -187,6 +189,58 @@ fun SettingsDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                SettingsSection("Lyrics AI") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Romanize lyrics", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Show the Latin-alphabet reading under each line, romanized by the endpoint below",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.romanizeLyrics,
+                            onCheckedChange = { onSettingsChange(settings.copy(romanizeLyrics = it)) },
+                        )
+                    }
+                    if (settings.romanizeLyrics) {
+                        OutlinedTextField(
+                            value = settings.aiBaseUrl,
+                            onValueChange = { onSettingsChange(settings.copy(aiBaseUrl = it)) },
+                            label = { Text("Endpoint") },
+                            placeholder = { Text("https://openrouter.ai/api/v1") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = settings.aiModel,
+                            onValueChange = { onSettingsChange(settings.copy(aiModel = it)) },
+                            label = { Text("Model") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = settings.aiApiKey,
+                            onValueChange = { onSettingsChange(settings.copy(aiApiKey = it)) },
+                            label = { Text("API key") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text =
+                                "Stored in settings.json on this computer. Only lyrics that are not already " +
+                                    "Latin are sent, once per song.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 SettingsSection("Lists") {

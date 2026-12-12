@@ -53,6 +53,8 @@ import moe.rukamori.archivetune.desktop.devices.deviceChoices
 import moe.rukamori.archivetune.desktop.devices.handoffBlockedReason
 import moe.rukamori.archivetune.desktop.devices.playOnIndicator
 import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsController
+import moe.rukamori.archivetune.desktop.lyrics.AiLyricsConfig
+import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsAi
 import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsProvider
 import moe.rukamori.archivetune.desktop.player.VlcPlayerControl
 import moe.rukamori.archivetune.desktop.player.openVlcPlayer
@@ -94,7 +96,15 @@ import java.awt.Rectangle
 import java.awt.SystemTray
 import kotlin.concurrent.thread
 
-fun main() {
+fun main(args: Array<String>) {
+    // The installer starts this same launcher with --quit before it deletes the app directory:
+    // nothing else can ask a window that is busy playing to close in a way Windows Installer can
+    // wait for, and without it the uninstall silently kept every file it could not delete.
+    if (args.contains(QUIT_RUNNING_FLAG)) {
+        quitRunningInstance()
+        return
+    }
+
     // libvlc is loaded on its own thread, and only once the first frame is on screen: the runtime
     // is hundreds of DLLs, and loading it beside Compose's own initialisation stretched the
     // window's startup by about a second in practice. The window does not wait for it either —
@@ -130,6 +140,18 @@ fun main() {
             ImageLoader.Builder(context)
                 .components { add(OkHttpNetworkFetcherFactory()) }
                 .build()
+        }
+
+        // The uninstaller's helper leaves a request file; this is the window that answers it and
+        // exits through the normal shutdown path before the helper falls back to a terminate.
+        LaunchedEffect(Unit) {
+            while (true) {
+                if (QuitRequest.consume()) {
+                    exitApplication()
+                    return@LaunchedEffect
+                }
+                delay(QUIT_REQUEST_POLL_MS)
+            }
         }
 
         // null while the engine thread is still loading libvlc; settled with a Result once it answers.
@@ -352,9 +374,17 @@ fun main() {
                     scope = scope,
                     // Read at lookup time, so the picker in Settings applies without a restart.
                     provider = { DesktopLyricsProvider.fromStorage(accountController.settings.lyricsProvider) },
+                    romanizationEnabled = { accountController.settings.romanizeLyrics },
+                    romanizer = { lines ->
+                        DesktopLyricsAi.romanize(AiLyricsConfig.fromSettings(accountController.settings), lines)
+                    },
                 )
             }
         val lyricsState by lyrics.state.collectAsState()
+        val lyricsSearch by lyrics.searchState.collectAsState()
+        // A display preference, not a different song: the toggle applies to the lyrics already on
+        // screen instead of refetching the track it just paid a network round trip for.
+        LaunchedEffect(accountController.settings.romanizeLyrics) { lyrics.refreshRomanization() }
         // Keyed on the provider as well as the track: choosing another provider has to refetch
         // rather than leave the previous one's answer on screen.
         LaunchedEffect(shownState?.track?.id, lyricsProvider) { lyrics.show(shownState?.track) }
@@ -415,7 +445,7 @@ fun main() {
         // The red dot on the popout is a close button, so it does what closing the full window
         // does: hide to the tray while music keeps playing, or quit when there is no tray.
         val closePlayerWindow: () -> Unit = {
-            when (closeAction(traySupported && control != null)) {
+            when (closeAction(traySupported && control != null, installerIsRunning())) {
                 CloseAction.HideToTray -> {
                     compactPlayer = false
                     windowRef.value?.isVisible = false
@@ -442,7 +472,7 @@ fun main() {
             onCloseRequest = {
                 // No tray is composed until the engine exists, so hiding to one before then would
                 // leave a running app with no way back.
-                when (closeAction(traySupported && control != null)) {
+                when (closeAction(traySupported && control != null, installerIsRunning())) {
                     CloseAction.HideToTray -> windowRef.value?.isVisible = false
                     CloseAction.Quit -> exitApplication()
                 }
@@ -581,6 +611,10 @@ fun main() {
                                     onOpenDevices = { showDevices.value = true },
                                     lyrics = lyricsState,
                                     onRetryLyrics = lyrics::reload,
+                                    lyricsSearch = lyricsSearch,
+                                    onSearchLyrics = lyrics::search,
+                                    onOpenLyricsMatch = lyrics::openMatch,
+                                    onCloseLyricsSearch = lyrics::closeSearch,
                                     onMinimizePlayer = {
                                         compactPlayer = true
                                         windowRef.value?.isVisible = false
@@ -737,6 +771,89 @@ fun main() {
         }
     }
 }
+
+/**
+ * True while Windows Installer is the thing asking the app to close.
+ *
+ * jpackage's MSI registers with WiX's Restart Manager, which shuts a running app down through an
+ * ordinary close request — which this app treats as "hide to tray". Hiding left every jar and DLL
+ * locked, so RemoveFiles could not delete them and the uninstaller reported success with the whole
+ * install still on disk. Looking for msiexec separates that request from a user clicking the X.
+ */
+private fun installerIsRunning(): Boolean =
+    runCatching {
+        ProcessHandle.allProcesses().anyMatch { process ->
+            val name =
+                process
+                    .info()
+                    .command()
+                    .orElse("")
+                    .substringAfterLast('\\')
+                    .substringAfterLast('/')
+            name.equals("msiexec.exe", ignoreCase = true) || name.equals("msiexec", ignoreCase = true)
+        }
+    }.getOrDefault(false)
+
+/** How often the running window looks for the installer's quit request. */
+private const val QUIT_REQUEST_POLL_MS = 500L
+
+private const val QUIT_RUNNING_FLAG = "--quit"
+
+/**
+ * Asks a running ArchiveTune to exit on behalf of the installer.
+ *
+ * The request is a file the window polls, so the exit goes through the app's own shutdown path
+ * instead of a terminate. If no instance is running there is nothing to wait for, and an instance
+ * that ignores the request for the grace period is terminated rather than holding the uninstall
+ * up — Windows Installer already treats a running app as an obstacle it must remove.
+ */
+private fun quitRunningInstance() {
+    val self = ProcessHandle.current().pid()
+    val helperStarted = ProcessHandle.current().info().startInstant().orElse(null) ?: return
+
+    fun appInstances(): List<ProcessHandle> =
+        ProcessHandle
+            .allProcesses()
+            .filter { handle -> handle.pid() != self && handle.isAlive }
+            .filter { handle ->
+                handle
+                    .info()
+                    .command()
+                    .orElse("")
+                    .lowercase()
+                    .endsWith("archivetune.exe")
+            }
+            // jpackage's launcher starts its JVM after this helper starts, so a process that began
+            // later belongs to the helper, not to the app being closed. This is what a name-based
+            // scan alone cannot tell apart, and it made the helper wait on itself.
+            .filter { handle ->
+                handle
+                    .info()
+                    .startInstant()
+                    .map { instant -> instant.isBefore(helperStarted) }
+                    .orElse(false)
+            }.toList()
+
+    // A fresh install has nothing to close.
+    if (appInstances().isEmpty()) return
+
+    val request = QuitRequest.write()
+    val deadline = System.nanoTime() + QUIT_TIMEOUT_NANOS
+    // The window deletes the request as it exits, so a missing file means the exit happened.
+    while (System.nanoTime() < deadline && request.isFile) {
+        Thread.sleep(250)
+    }
+    request.delete()
+
+    // The window still exists, so it either ignored the request or is shutting down slowly. The
+    // uninstaller's job is to remove the files: anything still holding them is ended rather than
+    // left to make RemoveFiles fail silently again.
+    appInstances().forEach { it.destroy() }
+    Thread.sleep(1_000)
+    appInstances().forEach { it.destroyForcibly() }
+}
+
+private const val QUIT_TIMEOUT_NANOS = 15_000_000_000L
 
 private const val STATE_POLL_MS = 400L
 private const val DURATION_POLL_MS = 700L
