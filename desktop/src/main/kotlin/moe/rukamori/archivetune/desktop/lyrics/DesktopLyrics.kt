@@ -13,9 +13,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import moe.rukamori.archivetune.betterlyrics.BetterLyrics
 import moe.rukamori.archivetune.devicesync.wire.TrackRef
 import moe.rukamori.archivetune.lrclib.LrcLib
 import moe.rukamori.archivetune.musixmatch.Musixmatch
+import moe.rukamori.archivetune.unison.Unison
+import moe.rukamori.archivetune.youlyplus.YouLyPlus
 
 /** Where a lyric lookup goes. The stored key is what `settings.json` keeps. */
 enum class DesktopLyricsProvider(
@@ -24,6 +27,10 @@ enum class DesktopLyricsProvider(
 ) {
     LrcLib("lrclib", "LrcLib"),
     Musixmatch("musixmatch", "Musixmatch"),
+    BetterLyrics("betterlyrics", "BetterLyrics"),
+    BetterLyricsPortato("betterlyrics-portato", "BetterLyrics Portato"),
+    YouLyPlus("youlyplus", "YouLyPlus"),
+    Unison("unison", "Unison"),
     ;
 
     companion object {
@@ -53,9 +60,9 @@ sealed interface LyricsUiState {
 /**
  * Lyrics for whatever is playing, looked up once per track.
  *
- * The phone resolves lyrics through its provider chain; the desktop asks LrcLib directly instead,
- * because the chain lives in the Android module. A track re-requested while another lookup is in
- * flight cancels the first one: switching songs quickly must not paint the previous song's words.
+ * The phone's provider chain lives in the Android module, so the desktop calls the same provider
+ * objects directly, one per picker entry. A track re-requested while another lookup is in flight
+ * cancels the first one: switching songs quickly must not paint the previous song's words.
  */
 class DesktopLyricsController(
     private val scope: CoroutineScope,
@@ -66,6 +73,17 @@ class DesktopLyricsController(
             when (provider) {
                 DesktopLyricsProvider.LrcLib -> LrcLib.getLyrics(title = title, artist = artist, duration = duration)
                 DesktopLyricsProvider.Musixmatch -> musixmatchLyrics(title = title, artist = artist, durationSeconds = duration)
+                DesktopLyricsProvider.BetterLyrics ->
+                    BetterLyrics.getLyrics(title = title, artist = artist, durationSeconds = duration)
+
+                DesktopLyricsProvider.BetterLyricsPortato ->
+                    BetterLyrics.getPortatoLyrics(title = title, artist = artist, durationSeconds = duration)
+
+                DesktopLyricsProvider.YouLyPlus ->
+                    YouLyPlus.getLyrics(title = title, artist = artist, durationSeconds = duration)
+
+                DesktopLyricsProvider.Unison ->
+                    Unison.getLyrics(title = title, artist = artist, durationSeconds = duration)
             }
         },
 ) {

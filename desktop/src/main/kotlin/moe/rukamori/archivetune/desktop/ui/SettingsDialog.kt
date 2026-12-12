@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -163,7 +165,12 @@ fun SettingsDialog(
                 }
 
                 SettingsSection("Lyrics") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Six providers no longer fit one row at a narrow window width.
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         DesktopLyricsProvider.entries.forEach { provider ->
                             FilterChip(
                                 selected = DesktopLyricsProvider.fromStorage(settings.lyricsProvider) == provider,
@@ -174,8 +181,9 @@ fun SettingsDialog(
                     }
                     Text(
                         text =
-                            "LrcLib is timed to the song. Musixmatch falls back to plain text when it " +
-                                "has no timings, and is the better match for some releases.",
+                            "LrcLib and Musixmatch answer for most tracks. BetterLyrics, BetterLyrics " +
+                                "Portato, YouLyPlus and Unison carry word-level timings, which the pane " +
+                                "still draws one line at a time.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

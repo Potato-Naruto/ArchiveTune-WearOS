@@ -71,6 +71,11 @@ dependencies {
     implementation(project(":lyrics:lrclib"))
     // The second selectable lyrics provider; also a plain JVM library shared with the phone.
     implementation(project(":musixmatch"))
+    // The word-synced providers: the same modules the phone's priority sweep queries, and plain
+    // JVM libraries too, so the desktop picker can offer them without an Android dependency.
+    implementation(project(":lyrics:betterlyrics"))
+    implementation(project(":lyrics:unison"))
+    implementation(project(":lyrics:youlyplus"))
     // :core is a plain kotlin("jvm") module, so everything in it is JVM-usable by construction:
     // it cannot reference android.* at all. That is where YouTube.player() and the n-param/PO-token
     // stream resolution already live.

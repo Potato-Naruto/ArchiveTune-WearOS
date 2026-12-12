@@ -83,6 +83,14 @@ class DesktopLyricsTest {
     }
 
     @Test
+    fun `every provider has its own lowercase storage key`() {
+        val keys = DesktopLyricsProvider.entries.map { it.storageKey }
+
+        assertEquals(keys.size, keys.distinct().size, "duplicate storage key in $keys")
+        assertTrue(keys.all { it == it.lowercase() }, "lookup ignores case, so keys must be lowercase: $keys")
+    }
+
+    @Test
     fun `provider storage keys round-trip and unknown values fall back to LrcLib`() {
         DesktopLyricsProvider.entries.forEach { provider ->
             assertEquals(provider, DesktopLyricsProvider.fromStorage(provider.storageKey))
