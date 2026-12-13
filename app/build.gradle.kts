@@ -63,12 +63,25 @@ val discordApplicationId =
         ).trim()
 val discordApplicationIdLong = discordApplicationId.toLongOrNull() ?: 1165706613961789445L
 val discordRedirectScheme = "discord-$discordApplicationId"
-val releaseKeystoreFile = file("keystore/release.keystore")
+// The release identity comes from the environment in CI, and from local.properties (untracked) on
+// a developer machine, so a local release build is signed with a real keystore instead of the
+// Android Debug key — otherwise it can never be installed over an earlier release install. Env
+// wins where both are set, so CI's secrets still decide the identity there.
+val releaseKeystoreFile =
+    (localProperties.getProperty("RELEASE_STORE_FILE") ?: System.getenv("RELEASE_STORE_FILE"))
+        ?.takeIf { it.isNotBlank() }
+        ?.let { file(it) }
+        ?: file("keystore/release.keystore")
 val releaseStorePassword =
     System.getenv("STORE_PASSWORD")?.takeIf { it.isNotBlank() }
         ?: System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
-val releaseKeyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
-val releaseKeyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias =
+    System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword =
+    System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
 val hasReleaseSigningConfig =
     releaseKeystoreFile.isFile &&
         releaseStorePassword != null &&

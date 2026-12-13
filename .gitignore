@@ -54,6 +54,8 @@ captures/
 # Uncomment the following lines if you do not want to check your keystore files in.
 #*.jks
 #*.keystore
+# Local release keystore: never commit it, its passwords live in local.properties.
+app/keystore/
 
 # External native build folder generated in Android Studio 2.2 and later
 .externalNativeBuild

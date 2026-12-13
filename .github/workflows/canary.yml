@@ -301,10 +301,23 @@ jobs:
           KEY_ALIAS_NEW: ${{ secrets.KEY_ALIAS_NEW }}
           KEYSTORE_PASSWORD_NEW: ${{ secrets.KEYSTORE_PASSWORD_NEW }}
           KEY_PASSWORD_NEW: ${{ secrets.KEY_PASSWORD_NEW }}
+          # Canary signs with the developer's own key: an APK installed from a local release build
+          # carries a single-signer identity, and a multi-signer app cannot be rotated, so this is
+          # the only signature such an install will ever accept.
+          SIGNING_IDENTITY: 'local'
+          KEYSTORE_LOCAL: ${{ secrets.KEYSTORE_LOCAL }}
+          KEY_ALIAS_LOCAL: ${{ secrets.KEY_ALIAS_LOCAL }}
+          KEYSTORE_PASSWORD_LOCAL: ${{ secrets.KEYSTORE_PASSWORD_LOCAL }}
+          KEY_PASSWORD_LOCAL: ${{ secrets.KEY_PASSWORD_LOCAL }}
         run: |
           set -euo pipefail
+          if [ "${SIGNING_IDENTITY}" = "local" ]; then
+            required="KEYSTORE_LOCAL KEY_ALIAS_LOCAL KEYSTORE_PASSWORD_LOCAL KEY_PASSWORD_LOCAL"
+          else
+            required="KEYSTORE KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD KEYSTORE_NEW KEY_ALIAS_NEW KEYSTORE_PASSWORD_NEW KEY_PASSWORD_NEW"
+          fi
           missing=0
-          for var in KEYSTORE KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD KEYSTORE_NEW KEY_ALIAS_NEW KEYSTORE_PASSWORD_NEW KEY_PASSWORD_NEW; do
+          for var in $required; do
             if [ -z "${!var:-}" ]; then
               echo "::error::Missing required secret $var. Signing needs the historical key (KEYSTORE/KEY_ALIAS/KEYSTORE_PASSWORD/KEY_PASSWORD) for v1/v2 and the current key (KEYSTORE_NEW/KEY_ALIAS_NEW/KEYSTORE_PASSWORD_NEW/KEY_PASSWORD_NEW) for v3."
               missing=1
@@ -313,7 +326,7 @@ jobs:
           if [ "$missing" -ne 0 ]; then
             exit 1
           fi
-          echo "Canary signing secrets present."
+          echo "Canary signing secrets present (identity: ${SIGNING_IDENTITY})."
 
       - name: Sign APK (release keystore, rotated)
         shell: bash
@@ -326,6 +339,14 @@ jobs:
           KEY_ALIAS_NEW: ${{ secrets.KEY_ALIAS_NEW }}
           KEYSTORE_PASSWORD_NEW: ${{ secrets.KEYSTORE_PASSWORD_NEW }}
           KEY_PASSWORD_NEW: ${{ secrets.KEY_PASSWORD_NEW }}
+          # Canary signs with the developer's own key: an APK installed from a local release build
+          # carries a single-signer identity, and a multi-signer app cannot be rotated, so this is
+          # the only signature such an install will ever accept.
+          SIGNING_IDENTITY: 'local'
+          KEYSTORE_LOCAL: ${{ secrets.KEYSTORE_LOCAL }}
+          KEY_ALIAS_LOCAL: ${{ secrets.KEY_ALIAS_LOCAL }}
+          KEYSTORE_PASSWORD_LOCAL: ${{ secrets.KEYSTORE_PASSWORD_LOCAL }}
+          KEY_PASSWORD_LOCAL: ${{ secrets.KEY_PASSWORD_LOCAL }}
         run: |
           set -euo pipefail
           RELEASE_DIR="${{ steps.release_dir.outputs.release_dir }}"
