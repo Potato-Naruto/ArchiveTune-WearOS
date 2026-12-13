@@ -10,6 +10,8 @@ package moe.rukamori.archivetune.playback
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -106,7 +108,15 @@ class PlayerConnection(
     val localPlayer: ExoPlayer
         get() = service.localPlayer
 
+    @Volatile
     private var attachedPlayer: Player? = null
+
+    /**
+     * Media3 only tolerates player access on the application thread, and the scope handed in is
+     * not necessarily main (Devices sync passes an IO one), so listener work hops here instead of
+     * trusting the caller's dispatcher.
+     */
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     val playbackState = MutableStateFlow(player.playbackState)
     private val playWhenReady = MutableStateFlow(player.playWhenReady)
@@ -171,7 +181,7 @@ class PlayerConnection(
         }
 
         // Follow player promotions (e.g. crossfade) and re-attach to the new active player.
-        connectionScope.launch {
+        connectionScope.launch(Dispatchers.Main.immediate) {
             service.playerFlow.collect { newPlayer ->
                 if (!isDisposed && newPlayer != null && newPlayer !== attachedPlayer) {
                     attachToPlayer(newPlayer)
@@ -351,6 +361,10 @@ class PlayerConnection(
         }
 
     private fun attachToPlayer(newPlayer: Player) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { if (!isDisposed) attachToPlayer(newPlayer) }
+            return
+        }
         attachedPlayer?.removeListener(this)
         attachedPlayer = newPlayer
         newPlayer.addListener(this)
@@ -614,11 +628,16 @@ class PlayerConnection(
 
     fun dispose() {
         isDisposed = true
-        attachedPlayer?.removeListener(this)
-        attachedPlayer = null
         metadataExtractionJob?.cancel()
         metadataExtractionJob = null
         connectionScope.cancel()
+        val attached = attachedPlayer ?: return
+        attachedPlayer = null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            attached.removeListener(this)
+        } else {
+            mainHandler.post { runCatching { attached.removeListener(this) } }
+        }
     }
 
     private companion object {

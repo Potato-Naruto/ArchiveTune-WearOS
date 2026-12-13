@@ -142,6 +142,13 @@ class DeviceSyncManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
+     * Main-dispatched, unlike [scope]: the connection it backs touches the player, which Media3
+     * only allows on the application thread. Handing it the IO scope crashed the app on the first
+     * player promotion ("Player is accessed on the wrong thread") while sync was running.
+     */
+    private val playerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
      * A player connection this singleton binds for itself while the activity has none.
      *
      * Nothing else in the app keeps a player across `onStop`: MainActivity disposes its connection
@@ -462,7 +469,7 @@ class DeviceSyncManager @Inject constructor(
             ) {
                 val binder = service as? MusicService.MusicBinder ?: return
                 if (ownedConnection.get() != null) return
-                val connection = PlayerConnection(context, binder, database, scope)
+                val connection = PlayerConnection(context, binder, database, playerScope)
                 ownedConnection.set(connection)
                 if (PlayerConnectionHolder.current == null) PlayerConnectionHolder.publish(connection)
                 logSync("holding the player in the background")
