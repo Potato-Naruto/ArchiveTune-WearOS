@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.desktop.download
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,6 +34,21 @@ class YtDlpFetcherTest {
         assertTrue(command.containsAll(listOf("--extract-audio", "--audio-format", "m4a")))
         assertEquals("C:/ffmpeg/ffmpeg.exe", command[command.indexOf("--ffmpeg-location") + 1])
         assertEquals("https://music.youtube.com/watch?v=dQw4w9WgXcQ", command.last())
+    }
+
+    @Test
+    fun `the release asset matches the platform`() {
+        assertEquals("yt-dlp.exe", ytDlpReleaseAsset("Windows 11"))
+        assertEquals("yt-dlp_macos", ytDlpReleaseAsset("Mac OS X 15.1"))
+        assertEquals("yt-dlp_linux", ytDlpReleaseAsset("Linux 6.8"))
+    }
+
+    @Test
+    fun `the watch page goes to yt-dlp and a resolved media url does not`() {
+        assertTrue(isYtDlpStream(ytDlpStream("dQw4w9WgXcQ").url))
+        assertFalse(isYtDlpStream("https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1"))
+        // An id that is not a video id resolves to nothing, which is the direct path's error.
+        assertFalse(isYtDlpStream(ytDlpStream("not a video id").url))
     }
 
     @Test

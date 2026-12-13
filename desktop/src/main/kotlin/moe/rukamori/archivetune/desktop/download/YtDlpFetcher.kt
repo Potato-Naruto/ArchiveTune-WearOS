@@ -7,12 +7,19 @@
 
 package moe.rukamori.archivetune.desktop.download
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.desktop.stream.ResolvedStream
 import java.io.File
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 
 /**
  * Downloads through yt-dlp, with ffmpeg doing the remux.
@@ -24,8 +31,8 @@ import java.io.File
  */
 internal object YtDlp {
     const val MISSING =
-        "yt-dlp was not found, so this song could not be downloaded. Install it with " +
-            "`winget install yt-dlp` (or put yt-dlp.exe in the ArchiveTune tools folder) and try again."
+        "yt-dlp is not installed and could not be downloaded. Check the connection, or install " +
+            "it with `winget install yt-dlp` (or put yt-dlp.exe in the ArchiveTune tools folder)."
 
     /** The yt-dlp executable, or null when none of the places it is looked for has one. */
     fun binary(): String? = locate("yt-dlp")
@@ -35,6 +42,36 @@ internal object YtDlp {
 
     /** True only when both halves are there; a lone yt-dlp cannot produce a taggable file. */
     fun isAvailable(): Boolean = binary() != null && ffmpeg() != null
+
+    private val downloadGate = Mutex()
+
+    @Volatile private var downloadFailed = false
+
+    /**
+     * The yt-dlp binary, fetching it into the tools folder first when it is not installed yet.
+     *
+     * Null means it is neither installed nor obtainable, which leaves the caller on the built-in
+     * path. A failed attempt is not repeated for the rest of the session: with a missing one,
+     * a playlist batch would otherwise try the same download once per song.
+     */
+    suspend fun ensure(onProgress: (Float) -> Unit = {}): String? {
+        binary()?.let { return it }
+        return downloadGate.withLock {
+            binary()?.let { return@withLock it }
+            if (downloadFailed) return@withLock null
+            try {
+                download(onProgress)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                downloadFailed = true
+                null
+            }
+        }
+    }
+
+    private suspend fun download(onProgress: (Float) -> Unit): String =
+        downloadYtDlp(toolsFolder(), onProgress).absolutePath
 
     private fun locate(name: String): String? {
         System.getenv(envName(name))?.takeIf { it.isNotBlank() }?.let { configured ->
@@ -65,6 +102,90 @@ internal object YtDlp {
 
     private val WINDOWS = System.getProperty("os.name").orEmpty().lowercase().contains("win")
 }
+
+/**
+ * Fetches the yt-dlp release into [folder], returning the executable written.
+ *
+ * The download is written under a `.download` name and renamed only once it is the right size:
+ * a connection that dies midway must not leave a file that `YtDlp.binary()` accepts on the next
+ * launch, and a captive-portal page saved under the executable's name would fail every song.
+ */
+internal suspend fun downloadYtDlp(
+    folder: File,
+    onProgress: (Float) -> Unit = {},
+): File =
+    withContext(Dispatchers.IO) {
+        val asset = ytDlpReleaseAsset(System.getProperty("os.name").orEmpty())
+        folder.mkdirs()
+        val target = File(folder, if (asset.endsWith(".exe")) asset else "yt-dlp")
+        val partial = File(folder, "${target.name}.download")
+        partial.delete()
+
+        val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build()
+        val request =
+            HttpRequest.newBuilder(URI.create("$YT_DLP_RELEASES/latest/download/$asset"))
+                .header("User-Agent", YT_DLP_USER_AGENT)
+                .GET()
+                .build()
+        val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
+        if (response.statusCode() !in 200..299) {
+            response.body().close()
+            error("The yt-dlp download answered ${response.statusCode()}.")
+        }
+        val expected = response.headers().firstValueAsLong("content-length").orElse(-1L)
+        val context = currentCoroutineContext()
+        var written = 0L
+        response.body().use { body ->
+            partial.outputStream().buffered().use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    context.ensureActive()
+                    val read = body.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    written += read
+                    if (expected > 0) onProgress((written.toDouble() / expected).toFloat())
+                }
+            }
+        }
+        if (written < MIN_BINARY_BYTES) {
+            partial.delete()
+            error("The yt-dlp download was $written bytes, so it was discarded.")
+        }
+        partial.setExecutable(true)
+        if (!partial.renameTo(target)) {
+            target.delete()
+            if (!partial.renameTo(target)) {
+                error("yt-dlp could not be saved to ${target.absolutePath}.")
+            }
+        }
+        target
+    }
+
+private const val YT_DLP_RELEASES = "https://github.com/yt-dlp/yt-dlp/releases"
+
+private const val YT_DLP_USER_AGENT = "ArchiveTune-desktop"
+
+private const val MIN_BINARY_BYTES = 1_000_000L
+
+/**
+ * The self-contained release asset for an OS name as `os.name` reports it.
+ *
+ * The single-file assets are the ones that need nothing else installed; the plain `yt-dlp` asset
+ * is a Python zip app, which would only work on a machine that already has Python.
+ */
+internal fun ytDlpReleaseAsset(osName: String): String {
+    val os = osName.lowercase()
+    return when {
+        os.contains("win") -> "yt-dlp.exe"
+        os.contains("mac") || os.contains("darwin") -> "yt-dlp_macos"
+        else -> "yt-dlp_linux"
+    }
+}
+
+/** True for the watch page [ytDlpStream] hands back, which only yt-dlp can turn into a file. */
+internal fun isYtDlpStream(url: String): Boolean = url.startsWith("https://music.youtube.com/watch?")
+
 
 /** The stream the rest of the downloader sees: the watch page, which yt-dlp resolves itself. */
 internal fun ytDlpStream(videoId: String): ResolvedStream =

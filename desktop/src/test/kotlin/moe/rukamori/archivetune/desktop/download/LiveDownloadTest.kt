@@ -134,6 +134,31 @@ class LiveDownloadTest {
             }
         }
 
+    /**
+     * The app fetches yt-dlp itself when it is missing, so the download has to work against the
+     * real release: a 404 asset name or a redirect this client will not follow is a download
+     * feature that never turns on for anyone without the tool installed.
+     */
+    @Test
+    fun `the yt-dlp release downloads and reports a version`() =
+        runBlocking<Unit> {
+            assumeTrue("set ARCHIVETUNE_NETWORK_TESTS=1 to run", networkTestsEnabled())
+            val folder = File(System.getProperty("java.io.tmpdir"), "archivetune-ytdlp-release")
+            folder.deleteRecursively()
+            folder.mkdirs()
+            var lastProgress = 0f
+            val binary = downloadYtDlp(folder) { lastProgress = it }
+            println("frame=TOOL file=${binary.name} bytes=${binary.length()} progress=$lastProgress")
+            assertTrue("the release is only ${binary.length()} bytes", binary.length() > 5_000_000L)
+            assertEquals(1f, lastProgress, 0.01f)
+
+            val process = ProcessBuilder(binary.absolutePath, "--version").redirectErrorStream(true).start()
+            val version = process.inputStream.bufferedReader().readText().trim()
+            assertEquals("yt-dlp --version said: $version", 0, process.waitFor())
+            println("frame=VERSION $version")
+            assertTrue("not a release version: $version", Regex("""\d{4}\.\d{2}\.\d{2}""").containsMatchIn(version))
+        }
+
     private fun waitUntil(
         timeoutMs: Long,
         condition: () -> Boolean,

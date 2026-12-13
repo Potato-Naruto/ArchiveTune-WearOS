@@ -57,6 +57,7 @@ import moe.rukamori.archivetune.desktop.download.SongDownloader
 import moe.rukamori.archivetune.desktop.download.YtDlp
 import moe.rukamori.archivetune.desktop.download.fetchToFile
 import moe.rukamori.archivetune.desktop.download.fetchWithYtDlp
+import moe.rukamori.archivetune.desktop.download.isYtDlpStream
 import moe.rukamori.archivetune.desktop.download.ytDlpStream
 import moe.rukamori.archivetune.desktop.download.downloadDirectory
 import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsController
@@ -255,13 +256,20 @@ fun main(args: Array<String>) {
                 // "server answered 403" once the URL's client is stale. ffmpeg is checked by
                 // yt-dlp itself so that a missing one is named in the row, rather than the 403
                 // the old path would produce instead.
-                val ytDlp = YtDlp.binary() != null
+                //
+                // Decided per song, not once at startup: `ensure` fetches yt-dlp into the tools
+                // folder the first time a download needs it, so the song after that install
+                // still takes the yt-dlp path instead of needing a restart.
                 SongDownloader(
                     scope = scope,
                     resolveStream = { videoId ->
-                        if (ytDlp) ytDlpStream(videoId) else downloadResolver.resolve(videoId)
+                        if (YtDlp.ensure() != null) ytDlpStream(videoId)
+                        else downloadResolver.resolve(videoId)
                     },
-                    fetch = if (ytDlp) ::fetchWithYtDlp else ::fetchToFile,
+                    fetch = { url, into, onProgress ->
+                        if (isYtDlpStream(url)) fetchWithYtDlp(url, into, onProgress)
+                        else fetchToFile(url, into, onProgress)
+                    },
                     directory = { downloadDirectory(accountController.settings.downloadFolder) },
                 )
             }
