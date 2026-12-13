@@ -17,6 +17,14 @@ on:
         description: 'Existing release tag to attach the signed APK to (leave empty to only upload an artifact)'
         type: string
         default: ''
+  # Canary calls this after publishing, so every Canary release carries a watch APK that the
+  # updater can actually install (same key as the phone APK of that release).
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Existing release tag to attach the signed APK to'
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -46,6 +54,10 @@ jobs:
           TAG="${{ inputs.release_tag }}"
           if [[ "$TAG" =~ ^v[0-9] ]]; then
             VERSION_NAME="${TAG#v}"
+          elif [[ "$TAG" =~ ^C[0-9]+$ ]]; then
+            # Canary tags are the phone's versionName verbatim, so the watch reports the same string
+            # as the phone build it ships beside.
+            VERSION_NAME="$TAG"
           else
             VERSION_NAME="$BASE_VERSION"
           fi
@@ -188,5 +200,5 @@ jobs:
       - name: Attach to release
         if: inputs.release_tag != ''
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_PAT || github.token }}
         run: gh release upload "${{ inputs.release_tag }}" out/ArchiveTune-wear-release.apk --clobber

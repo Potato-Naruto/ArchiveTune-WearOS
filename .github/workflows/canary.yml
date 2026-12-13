@@ -386,6 +386,10 @@ jobs:
     needs: [check, build]
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
+    # The tag as finally published — one or more minutes past the queue time when another run
+    # already holds it. The watch job below attaches its APK to exactly this tag.
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
     # The serialisation the run-level group used to provide, narrowed to the job that needs it. Two
     # of these never run at once, so the tag-collision retry below faces one competitor at a time.
     concurrency:
@@ -456,6 +460,7 @@ jobs:
           head -c 120000 canary_notes.md > canary_notes.tmp && mv canary_notes.tmp canary_notes.md
 
       - name: Create Canary prerelease
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
           CANARY_TAG: ${{ needs.check.outputs.canary_tag }}
@@ -494,6 +499,8 @@ jobs:
             "$MOBILE_UNIVERSAL_APK" \
             $OTHER_APKS
 
+          echo "tag=$CANARY_TAG" >> "$GITHUB_OUTPUT"
+
       - name: Prune old Canary prereleases (keep newest 5)
         continue-on-error: true
         env:
@@ -510,3 +517,16 @@ jobs:
             echo "Deleting old Canary release: $tag"
             gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
           done
+
+  # Every Canary release carries a watch APK, attached by the same workflow that can be dispatched
+  # by hand. Without it the watch updater has nothing to find on the channel the phone runs.
+  wear:
+    name: Attach watch APK
+    needs: [check, create-canary]
+    if: needs.check.outputs.should_build == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/wear.yml
+    secrets: inherit
+    with:
+      release_tag: ${{ needs.create-canary.outputs.tag }}
