@@ -26,6 +26,7 @@ import java.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** A GitHub release that carries a watch APK. */
@@ -42,7 +43,7 @@ data class WearRelease(
  * version to compare.
  */
 object WearUpdater {
-    private const val API_LATEST = "https://api.github.com/repos/Potato-Naruto/ArchiveTune-WearOS/releases/latest"
+    private const val API_RELEASES = "https://api.github.com/repos/Potato-Naruto/ArchiveTune-WearOS/releases?per_page=30"
     private const val APK_ASSET = "ArchiveTune-wear-release.apk"
     private const val CHANNEL_ID = "updates"
     private const val NOTIFICATION_ID = 7301
@@ -74,25 +75,40 @@ object WearUpdater {
             .getOrNull()
             .orEmpty()
 
-    /** Blocking; call off the main thread. Null when the latest release has no watch APK. */
+    /**
+     * Blocking; call off the main thread. Null when no release carries a watch APK.
+     *
+     * The release list is scanned rather than `releases/latest`, because the channel that publishes
+     * watch APKs is Canary, and `latest` never reports a prerelease — it resolved to the stable tag,
+     * whose assets hold phone APKs only, so this returned null on every check. The newest release
+     * that actually carries [APK_ASSET] wins.
+     */
     fun fetchLatest(): WearRelease? {
-        val connection = open(API_LATEST)
+        val connection = open(API_RELEASES)
         try {
             connection.setRequestProperty("Accept", "application/vnd.github+json")
             if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
-            val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            val assets = json.optJSONArray("assets") ?: return null
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                if (asset.optString("name") != APK_ASSET) continue
-                return WearRelease(
-                    tag = json.optString("tag_name"),
-                    publishedAtMs = Instant.parse(json.optString("published_at")).toEpochMilli(),
-                    apkUrl = asset.getString("browser_download_url"),
-                    apkBytes = asset.optLong("size"),
-                )
+            val releases = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+            var newest: WearRelease? = null
+            for (i in 0 until releases.length()) {
+                val release = releases.getJSONObject(i)
+                if (release.optBoolean("draft")) continue
+                val assets = release.optJSONArray("assets") ?: continue
+                val asset =
+                    (0 until assets.length())
+                        .map { assets.getJSONObject(it) }
+                        .firstOrNull { it.optString("name") == APK_ASSET }
+                        ?: continue
+                val candidate =
+                    WearRelease(
+                        tag = release.optString("tag_name"),
+                        publishedAtMs = Instant.parse(release.optString("published_at")).toEpochMilli(),
+                        apkUrl = asset.getString("browser_download_url"),
+                        apkBytes = asset.optLong("size"),
+                    )
+                if (newest == null || candidate.publishedAtMs > newest.publishedAtMs) newest = candidate
             }
-            return null
+            return newest
         } finally {
             connection.disconnect()
         }
