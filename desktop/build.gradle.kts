@@ -26,26 +26,35 @@ plugins {
  * override is honoured for the same reason: a CI build must be able to stamp a version without
  * editing this file.
  */
-val desktopDisplayVersion: String =
+/** The committed Android version, used when no override is stamped. */
+val baseVersionFromApp: String =
     run {
-        val override = System.getenv("VERSION_NAME_OVERRIDE")?.trim()
-        if (!override.isNullOrEmpty()) {
-            override
-        } else {
-            val appBuildScript = rootProject.file("app/build.gradle.kts")
-            Regex("""baseVersionName\s*=\s*"([^"]+)"""")
-                .find(appBuildScript.readText())
-                ?.groupValues
-                ?.get(1)
-                ?: "0.0.0"
-        }
+        val appBuildScript = rootProject.file("app/build.gradle.kts")
+        Regex("""baseVersionName\s*=\s*"([^"]+)"""")
+            .find(appBuildScript.readText())
+            ?.groupValues
+            ?.get(1)
+            ?: "0.0.0"
     }
 
+val desktopDisplayVersion: String =
+    System.getenv("VERSION_NAME_OVERRIDE")?.trim()?.takeIf { it.isNotEmpty() } ?: baseVersionFromApp
+
 /**
- * jpackage accepts at most three numeric components with no suffix, so `15.0.0-canary.12` becomes
- * `15.0.0` and a nightly stamp of `N20260211` becomes `20260211` (one component, still monotonic).
+ * jpackage accepts only `MAJOR.MINOR.BUILD` (255.255.65535), so neither `15.0.0-canary.12` nor a
+ * Canary tag like `C202612130601` can be the installer version — and configuration fails outright
+ * for the whole build, including the Android tasks, if one is passed through. The display version
+ * keeps whatever was stamped; only the installer falls back to the committed triple.
  */
-val desktopPackageVersion: String = Regex("""\d+(\.\d+){0,2}""").find(desktopDisplayVersion)?.value ?: "0.0.0"
+fun jpackageVersion(candidate: String): String? {
+    val match = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$""").find(candidate) ?: return null
+    val (major, minor, build) = match.destructured
+    if (major.toInt() > 255 || minor.toInt() > 255 || build.toInt() > 65535) return null
+    return "$major.$minor.$build"
+}
+
+val desktopPackageVersion: String =
+    jpackageVersion(desktopDisplayVersion) ?: jpackageVersion(baseVersionFromApp) ?: "0.0.0"
 
 kotlin {
     jvmToolchain(21)
