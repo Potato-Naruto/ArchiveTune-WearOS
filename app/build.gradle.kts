@@ -70,7 +70,7 @@ val discordRedirectScheme = "discord-$discordApplicationId"
 val releaseKeystoreFile =
     (localProperties.getProperty("RELEASE_STORE_FILE") ?: System.getenv("RELEASE_STORE_FILE"))
         ?.takeIf { it.isNotBlank() }
-        ?.let { file(it) }
+        ?.let { rootProject.file(it) }
         ?: file("keystore/release.keystore")
 val releaseStorePassword =
     System.getenv("STORE_PASSWORD")?.takeIf { it.isNotBlank() }

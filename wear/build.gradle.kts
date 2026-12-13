@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -8,12 +9,30 @@ plugins {
 // The Wearable Data Layer only routes messages between apps that share an applicationId and a
 // signing certificate, so everything below that decides either one mirrors :app — the id, the
 // ".debug" suffix, and the release keystore.
-val releaseKeystoreFile = rootProject.file("app/keystore/release.keystore")
+// Resolved exactly like :app — environment first (CI writes the keystore it wants into
+// app/keystore/release.keystore), then local.properties, so a developer machine signs the watch
+// with the same key it signs the phone with. Anything else strands the Data Layer, which only
+// routes between apps sharing a certificate.
+val localProperties =
+    Properties().apply {
+        rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+    }
+
+val releaseKeystoreFile =
+    (localProperties.getProperty("RELEASE_STORE_FILE") ?: System.getenv("RELEASE_STORE_FILE"))
+        ?.takeIf { it.isNotBlank() }
+        ?.let { rootProject.file(it) }
+        ?: rootProject.file("app/keystore/release.keystore")
 val releaseStorePassword =
     System.getenv("STORE_PASSWORD")?.takeIf { it.isNotBlank() }
         ?: System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
-val releaseKeyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
-val releaseKeyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias =
+    System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword =
+    System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
 val hasReleaseSigningConfig =
     releaseKeystoreFile.isFile &&
         releaseStorePassword != null &&

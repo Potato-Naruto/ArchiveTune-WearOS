@@ -6,6 +6,10 @@ name: Wear build
 # anything else (a local debug key included) strands existing installs. Run on demand; give
 # `release_tag` to also attach the APK to that GitHub release as ArchiveTune-wear-release.apk,
 # the asset name WearUpdater looks for.
+#
+# SIGNING_IDENTITY=local signs with the developer's own key, for a phone APK that was built and
+# installed locally: a multi-signer app cannot be rotated, so that install's certificate — and
+# therefore its watch's — is the local one. Canary uses the same switch.
 on:
   workflow_dispatch:
     inputs:
@@ -51,6 +55,7 @@ jobs:
       - name: Verify signing secrets
         shell: bash
         env:
+          SIGNING_IDENTITY: 'local'
           KEYSTORE: ${{ secrets.KEYSTORE }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -59,12 +64,23 @@ jobs:
           KEY_ALIAS_NEW: ${{ secrets.KEY_ALIAS_NEW }}
           KEYSTORE_PASSWORD_NEW: ${{ secrets.KEYSTORE_PASSWORD_NEW }}
           KEY_PASSWORD_NEW: ${{ secrets.KEY_PASSWORD_NEW }}
+          KEYSTORE_LOCAL: ${{ secrets.KEYSTORE_LOCAL }}
+          KEY_ALIAS_LOCAL: ${{ secrets.KEY_ALIAS_LOCAL }}
+          KEYSTORE_PASSWORD_LOCAL: ${{ secrets.KEYSTORE_PASSWORD_LOCAL }}
+          KEY_PASSWORD_LOCAL: ${{ secrets.KEY_PASSWORD_LOCAL }}
         run: |
           set -euo pipefail
+          if [ "${SIGNING_IDENTITY}" = "local" ]; then
+            required="KEYSTORE_LOCAL KEY_ALIAS_LOCAL KEYSTORE_PASSWORD_LOCAL KEY_PASSWORD_LOCAL"
+            identity="the developer's own key (KEYSTORE_LOCAL/KEY_ALIAS_LOCAL/KEYSTORE_PASSWORD_LOCAL/KEY_PASSWORD_LOCAL), because the phone it pairs with carries it"
+          else
+            required="KEYSTORE KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD KEYSTORE_NEW KEY_ALIAS_NEW KEYSTORE_PASSWORD_NEW KEY_PASSWORD_NEW"
+            identity="both the historical key and the current key"
+          fi
           missing=0
-          for var in KEYSTORE KEY_ALIAS KEYSTORE_PASSWORD KEY_PASSWORD KEYSTORE_NEW KEY_ALIAS_NEW KEYSTORE_PASSWORD_NEW KEY_PASSWORD_NEW; do
+          for var in $required; do
             if [ -z "${!var:-}" ]; then
-              echo "::error::Missing required secret $var. Signing needs both the historical key and the current key; the watch build must not fall back to a debug key."
+              echo "::error::Missing required secret $var. Signing needs $identity; the watch build must not fall back to a debug key."
               missing=1
             fi
           done
@@ -84,30 +100,48 @@ jobs:
       - name: Restore release keystore
         shell: bash
         env:
+          SIGNING_IDENTITY: 'local'
           KEYSTORE_NEW: ${{ secrets.KEYSTORE_NEW }}
+          KEYSTORE_LOCAL: ${{ secrets.KEYSTORE_LOCAL }}
         run: |
           set -euo pipefail
           # wear/build.gradle.kts reads exactly this path; it is untracked and lives only on the runner.
-          # Gradle signs with the current key; the historical key is added afterwards in the v2
-          # slot by .github/signing/sign-release-apk.sh.
+          # Gradle signs with the DNA of the chosen identity; the historical key, when it is in play,
+          # is added afterwards in the v2 slot by .github/signing/sign-release-apk.sh.
+          if [ "${SIGNING_IDENTITY}" = "local" ]; then
+            SOURCE_KEYSTORE="$KEYSTORE_LOCAL"
+          else
+            SOURCE_KEYSTORE="$KEYSTORE_NEW"
+          fi
           mkdir -p app/keystore
-          printf '%s' "$KEYSTORE_NEW" | base64 -d > app/keystore/release.keystore
+          printf '%s' "$SOURCE_KEYSTORE" | base64 -d > app/keystore/release.keystore
 
       - name: Build and sign
         shell: bash
         env:
           VERSION_NAME_OVERRIDE: ${{ steps.version.outputs.name }}
           VERSION_CODE_OVERRIDE: ${{ steps.version.outputs.code }}
+          SIGNING_IDENTITY: 'local'
           KEY_ALIAS: ${{ secrets.KEY_ALIAS_NEW }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD_NEW }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD_NEW }}
+          KEY_ALIAS_LOCAL: ${{ secrets.KEY_ALIAS_LOCAL }}
+          KEYSTORE_PASSWORD_LOCAL: ${{ secrets.KEYSTORE_PASSWORD_LOCAL }}
+          KEY_PASSWORD_LOCAL: ${{ secrets.KEY_PASSWORD_LOCAL }}
         run: |
+          set -euo pipefail
+          if [ "${SIGNING_IDENTITY}" = "local" ]; then
+            export KEY_ALIAS="$KEY_ALIAS_LOCAL"
+            export KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD_LOCAL"
+            export KEY_PASSWORD="$KEY_PASSWORD_LOCAL"
+          fi
           chmod +x gradlew
           ./gradlew :wear:assembleRelease --no-daemon
 
       - name: Sign and verify APK (release keystore, rotated)
         shell: bash
         env:
+          SIGNING_IDENTITY: 'local'
           KEYSTORE: ${{ secrets.KEYSTORE }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -116,13 +150,24 @@ jobs:
           KEY_ALIAS_NEW: ${{ secrets.KEY_ALIAS_NEW }}
           KEYSTORE_PASSWORD_NEW: ${{ secrets.KEYSTORE_PASSWORD_NEW }}
           KEY_PASSWORD_NEW: ${{ secrets.KEY_PASSWORD_NEW }}
+          KEYSTORE_LOCAL: ${{ secrets.KEYSTORE_LOCAL }}
+          KEY_ALIAS_LOCAL: ${{ secrets.KEY_ALIAS_LOCAL }}
+          KEYSTORE_PASSWORD_LOCAL: ${{ secrets.KEYSTORE_PASSWORD_LOCAL }}
+          KEY_PASSWORD_LOCAL: ${{ secrets.KEY_PASSWORD_LOCAL }}
         run: |
           set -euo pipefail
+          if [ "${SIGNING_IDENTITY}" = "local" ]; then
+            EXPECTED_ALIAS="$KEY_ALIAS_LOCAL"
+            EXPECTED_STOREPASS="$KEYSTORE_PASSWORD_LOCAL"
+          else
+            EXPECTED_ALIAS="$KEY_ALIAS_NEW"
+            EXPECTED_STOREPASS="$KEYSTORE_PASSWORD_NEW"
+          fi
           APK=wear/build/outputs/apk/release/wear-release.apk
           mkdir -p out
           bash .github/signing/sign-release-apk.sh "$APK" out/ArchiveTune-wear-release.apk
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
-          expected="$(keytool -list -keystore app/keystore/release.keystore -storepass "$KEYSTORE_PASSWORD_NEW" -alias "$KEY_ALIAS_NEW" \
+          expected="$(keytool -list -keystore app/keystore/release.keystore -storepass "$EXPECTED_STOREPASS" -alias "$EXPECTED_ALIAS" \
             | sed -n 's/.*SHA-256): *//p; s/.*Certificate fingerprint (SHA-256): *//p' | tr -d ':' | tr 'A-F' 'a-f' | head -n 1)"
           actual="$("$BT/apksigner" verify --min-sdk-version 33 --print-certs out/ArchiveTune-wear-release.apk \
             | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1)"
