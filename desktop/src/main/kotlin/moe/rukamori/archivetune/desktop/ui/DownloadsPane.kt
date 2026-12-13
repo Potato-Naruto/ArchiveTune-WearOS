@@ -128,8 +128,9 @@ fun DownloadsContent(
                 Text("Nothing downloaded yet", style = MaterialTheme.typography.titleMedium)
                 Text(
                     text =
-                        "Press the download arrow on any song, or the button above for the song that is " +
-                            "playing. Each file gets its cover art and title, artist and album tags.",
+                        "Press the download arrow on any song, Download all on a playlist, or the " +
+                            "button above for the song that is playing. Each file gets its cover art and " +
+                            "title, artist and album tags.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,

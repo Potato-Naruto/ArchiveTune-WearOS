@@ -66,6 +66,7 @@ class SongDownloader(
 
     private val queueGate = Mutex()
 
+
     fun download(track: TrackRef) {
         if (track.title.isBlank() && track.id.isBlank()) return
         if (isLocalSource(track.id)) {
@@ -76,6 +77,28 @@ class SongDownloader(
         if (running != null && running.phase in ACTIVE) return
         remember(DownloadEntry(track, DownloadPhase.Queued))
         scope.launch { queueGate.withLock { run(track) } }
+    }
+
+    /**
+     * Queues a whole playlist as one action.
+     *
+     * The rows go in in the order the list was shown, and the batch is inserted in one go so the
+     * top row is the song that starts first. Local files are skipped rather than marking the list
+     * as a run of failures, and a song already waiting or downloading is not queued twice.
+     */
+    fun downloadAll(tracks: List<TrackRef>) {
+        val batch = LinkedHashMap<String, TrackRef>()
+        for (track in tracks) {
+            if (track.id.isBlank() || isLocalSource(track.id)) continue
+            if (track.id in batch) continue
+            if (_entries.value.any { it.track.id == track.id && it.phase in ACTIVE }) continue
+            batch[track.id] = track
+        }
+        if (batch.isEmpty()) return
+        _entries.value =
+            batch.values.map { DownloadEntry(it, DownloadPhase.Queued) } +
+                _entries.value.filterNot { it.track.id in batch }
+        batch.values.forEach { track -> scope.launch { queueGate.withLock { run(track) } } }
     }
 
     /** Drops the finished and failed rows; a queued or running download stays. */
@@ -297,7 +320,7 @@ private const val MAX_ARTWORK_BYTES = 6 * 1024 * 1024
 private const val USER_AGENT = "ArchiveTune/1.0 (desktop)"
 private const val TIMEOUT_MS = 30_000
 
-private suspend fun fetchToFile(
+internal suspend fun fetchToFile(
     url: String,
     into: File,
     onProgress: (Float) -> Unit,

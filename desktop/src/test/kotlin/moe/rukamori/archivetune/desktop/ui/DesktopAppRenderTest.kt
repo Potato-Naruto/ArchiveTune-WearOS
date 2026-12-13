@@ -359,6 +359,29 @@ class DesktopAppRenderTest {
 
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
+    fun `renders a playlist header with its download-all button at the minimum size`() {
+        // Four controls in the header: this is the width where they have to wrap rather than clip.
+        val detail =
+            PlaylistDetailState(
+                playlist = PlaylistSummary("p1", "A Playlist To Save", "An Artist", null, "40 songs"),
+                loading = false,
+                tracks =(1..40).map { TrackRef("video-$it", "Song number $it", "An artist", 180_000L) },
+            )
+        val png =
+            renderToFile(
+                900,
+                600,
+                playing = false,
+                name = "playlist-download-all",
+                tab = DesktopTab.Library,
+                playlistDetail = detail,
+                downloadPlaylist = true,
+            )
+        assertTrue(png.length() > 2_000L)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
     fun `renders a two-thousand-track queue`() {
         val queue =
             (1..2_000).map {
@@ -760,6 +783,7 @@ class DesktopAppRenderTest {
         searchSortDescending: Boolean = false,
         lyrics: LyricsUiState = LyricsUiState.Idle,
         downloads: List<DownloadEntry> = emptyList(),
+        downloadPlaylist: Boolean = false,
         seed: Color = DefaultThemeColor,
         stickers: StickerDensity = StickerDensity.Subtle,
     ): File {
@@ -804,6 +828,7 @@ class DesktopAppRenderTest {
                             downloads = downloads,
                             downloadFolder = "C:\\Users\\me\\Music\\ArchiveTune",
                             onDownloadTrack = {},
+                            onDownloadPlaylist = if (downloadPlaylist) ({}) else null,
                         )
                     }
                 }

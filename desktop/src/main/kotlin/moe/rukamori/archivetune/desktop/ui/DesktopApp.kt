@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -210,6 +212,8 @@ fun DesktopApp(
     downloadFolder: String = "",
     /** Null hides the per-row arrow; the Downloads pane still offers the playing song. */
     onDownloadTrack: ((TrackRef) -> Unit)? = null,
+    /** Bulk save for a playlist; null hides the playlist header's button. */
+    onDownloadPlaylist: ((List<TrackRef>) -> Unit)? = null,
     onDownloadNowPlaying: () -> Unit = {},
     onChooseDownloadFolder: () -> Unit = {},
     onOpenDownloadFolder: () -> Unit = {},
@@ -279,6 +283,7 @@ fun DesktopApp(
                             onTrackSortChange = onTrackSortChange,
                             swipeActions = swipeActions,
                             onDownload = onDownloadTrack,
+                            onDownloadPlaylist = onDownloadPlaylist,
                         )
 
                     DesktopTab.Queue ->
@@ -627,6 +632,7 @@ private fun LibraryContent(
     onTrackSortChange: (TrackSortKey, Boolean) -> Unit,
     swipeActions: TrackSwipeActions?,
     onDownload: ((TrackRef) -> Unit)?,
+    onDownloadPlaylist: ((List<TrackRef>) -> Unit)?,
 ) {
     when {
         detail != null ->
@@ -644,6 +650,7 @@ private fun LibraryContent(
                 onTrackSortChange = onTrackSortChange,
                 swipeActions = swipeActions,
                 onDownload = onDownload,
+                onDownloadPlaylist = onDownloadPlaylist,
             )
 
         library.needsCookie -> CenteredMessage {
@@ -825,6 +832,7 @@ private fun PlaylistDetailContent(
     onTrackSortChange: (TrackSortKey, Boolean) -> Unit,
     swipeActions: TrackSwipeActions?,
     onDownload: ((TrackRef) -> Unit)?,
+    onDownloadPlaylist: ((List<TrackRef>) -> Unit)?,
 ) {
     // The visible list is the played list: "Play all" and a row click both take this exact
     // snapshot, so sorting can never make a row play the track that used to sit at its index.
@@ -873,7 +881,13 @@ private fun PlaylistDetailContent(
                     )
                 }
                 Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Four controls no longer fit one line at the minimum window width, so they wrap
+                // rather than clipping the last one.
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     SortMenu(
                         selected = trackSort,
                         choices = PLAYLIST_TRACK_SORT_CHOICES,
@@ -905,6 +919,20 @@ private fun PlaylistDetailContent(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text("Add to queue")
+                    }
+                    if (onDownloadPlaylist != null) {
+                        OutlinedButton(
+                            onClick = { onDownloadPlaylist(visibleTracks) },
+                            enabled = visibleTracks.isNotEmpty() && !detail.loading,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Download all")
+                        }
                     }
                 }
             }

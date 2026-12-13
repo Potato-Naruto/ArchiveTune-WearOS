@@ -54,6 +54,10 @@ import moe.rukamori.archivetune.desktop.devices.deviceChoices
 import moe.rukamori.archivetune.desktop.devices.handoffBlockedReason
 import moe.rukamori.archivetune.desktop.devices.playOnIndicator
 import moe.rukamori.archivetune.desktop.download.SongDownloader
+import moe.rukamori.archivetune.desktop.download.YtDlp
+import moe.rukamori.archivetune.desktop.download.fetchToFile
+import moe.rukamori.archivetune.desktop.download.fetchWithYtDlp
+import moe.rukamori.archivetune.desktop.download.ytDlpStream
 import moe.rukamori.archivetune.desktop.download.downloadDirectory
 import moe.rukamori.archivetune.desktop.lyrics.DesktopLyricsController
 import moe.rukamori.archivetune.desktop.lyrics.AiLyricsConfig
@@ -247,9 +251,17 @@ fun main(args: Array<String>) {
         val downloadResolver = remember { InnerTubeStreamResolver(pickFormat = ::pickDownloadFormat) }
         val downloader =
             remember {
+                // yt-dlp first: resolving a URL and fetching it is what YouTube answers with
+                // "server answered 403" once the URL's client is stale. ffmpeg is checked by
+                // yt-dlp itself so that a missing one is named in the row, rather than the 403
+                // the old path would produce instead.
+                val ytDlp = YtDlp.binary() != null
                 SongDownloader(
                     scope = scope,
-                    resolveStream = { videoId -> downloadResolver.resolve(videoId) },
+                    resolveStream = { videoId ->
+                        if (ytDlp) ytDlpStream(videoId) else downloadResolver.resolve(videoId)
+                    },
+                    fetch = if (ytDlp) ::fetchWithYtDlp else ::fetchToFile,
                     directory = { downloadDirectory(accountController.settings.downloadFolder) },
                 )
             }
@@ -669,6 +681,7 @@ fun main(args: Array<String>) {
                                     downloads = downloads,
                                     downloadFolder = downloadDirectory(settings.downloadFolder).absolutePath,
                                     onDownloadTrack = downloader::download,
+                                    onDownloadPlaylist = downloader::downloadAll,
                                     onDownloadNowPlaying = { shownState?.track?.let(downloader::download) },
                                     onChooseDownloadFolder = {
                                         chooseDownloadFolder(settings.downloadFolder)?.let { folder ->

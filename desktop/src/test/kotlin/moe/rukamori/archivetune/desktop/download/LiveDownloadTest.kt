@@ -48,9 +48,12 @@ class LiveDownloadTest {
             val title = System.getenv("ARCHIVETUNE_TEST_TITLE") ?: "Despacito"
             val artist = System.getenv("ARCHIVETUNE_TEST_ARTIST") ?: "Luis Fonsi"
 
+            // The same choice Main makes: yt-dlp when it is installed, so this test exercises the
+            // path the app actually takes rather than the fallback that 403s.
+            val ytDlp = YtDlp.isAvailable()
             val resolver = InnerTubeStreamResolver(pickFormat = ::pickDownloadFormat)
-            val stream = resolver.resolve(id)
-            println("frame=RESOLVED mime=${stream.mimeType} bitrate=${stream.bitrate}")
+            val stream = if (ytDlp) ytDlpStream(id) else resolver.resolve(id)
+            println("frame=RESOLVED via=${if (ytDlp) "yt-dlp" else "innertube"} mime=${stream.mimeType}")
             assertEquals(
                 "the download resolver must ask for a taggable container",
                 "m4a",
@@ -62,7 +65,13 @@ class LiveDownloadTest {
             folder.mkdirs()
             val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             try {
-                val downloader = SongDownloader(scope = scope, resolveStream = { stream }, directory = { folder })
+                val downloader =
+                    SongDownloader(
+                        scope = scope,
+                        resolveStream = { stream },
+                        directory = { folder },
+                        fetch = if (ytDlp) ::fetchWithYtDlp else ::fetchToFile,
+                    )
                 val track = TrackRef(id = id, title = title, artist = artist, durationMs = 0L)
                 downloader.download(track)
                 val done =

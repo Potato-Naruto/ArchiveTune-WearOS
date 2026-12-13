@@ -159,4 +159,54 @@ class SongDownloaderTest {
                 folder.deleteRecursively()
             }
         }
+
+    @Test
+    fun `a playlist is queued in its own order, duplicates dropped`() =
+        runTest {
+            val folder = File(System.getProperty("java.io.tmpdir"), "archivetune-playlist-${System.nanoTime()}")
+            folder.mkdirs()
+            try {
+                val downloader =
+                    SongDownloader(
+                        scope = this,
+                        resolveStream = { ResolvedStream("https://example.test/audio", "audio/mp4", 128, null) },
+                        directory = { folder },
+                        fetch = { _, into, onProgress -> into.writeText("audio"); onProgress(1f) },
+                        fetchArtwork = { null },
+                    )
+                val playlist =
+                    listOf("video-one", "video-two", "video-two", "video-three").map { id ->
+                        track.copy(id = id, title = id)
+                    }
+
+                downloader.downloadAll(playlist)
+
+                // Top row first: the batch is inserted in list order, so the song that starts
+                // first is the one the eye is already on.
+                assertEquals(
+                    listOf("video-one", "video-two", "video-three"),
+                    downloader.entries.value.map { it.track.id },
+                )
+                advanceUntilIdle()
+                assertTrue(downloader.entries.value.all { it.phase == DownloadPhase.Done })
+                assertEquals(3, folder.listFiles().orEmpty().size)
+            } finally {
+                folder.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `a playlist of files already on this computer queues nothing`() =
+        runTest {
+            val downloader =
+                SongDownloader(
+                    scope = this,
+                    resolveStream = { error("a local file must never reach the network") },
+                    directory = { File(System.getProperty("java.io.tmpdir")) },
+                )
+
+            downloader.downloadAll(listOf(track.copy(id = "C:\\Users\\me\\Music\\song.flac", title = "song")))
+
+            assertTrue(downloader.entries.value.isEmpty())
+        }
 }
